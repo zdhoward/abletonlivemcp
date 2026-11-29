@@ -2,9 +2,10 @@ name: Publish
 
 # A version tag builds, checks and uploads the release to PyPI through trusted publishing
 # (no stored token). PyPI trusts this file name and the `pypi` environment only.
+# Manual dispatch only: GitHub Actions is paid. The owner runs it by hand, only to gate a major
+# release of a monetized product. Do not add push/pull_request/schedule triggers back.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 jobs:
   build:

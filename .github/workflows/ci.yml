@@ -1,9 +1,9 @@
 name: CI
 
+# Manual dispatch only: GitHub Actions is paid. The owner runs it by hand, only to gate a major
+# release of a monetized product. Do not add push/pull_request/schedule triggers back.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
