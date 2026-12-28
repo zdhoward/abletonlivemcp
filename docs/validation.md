@@ -1,4 +1,17 @@
-# Validation and limits (1.0.0)
+# Validation and limits
+
+## Windows connection check (1.1.0)
+
+On 2026-12-28, Codex connected to Live 12.4.17 Suite on Windows through the
+1.1.0 host and matching Remote Script. `live_hello` confirmed the build match,
+`live_get_session` returned the tempo and `live_get_tracks` returned track names.
+This check covered reads only. Editing on 12.4.17 remains unqualified.
+
+Separately, OpenCode 2.6.7 reported the freshly installed PyPI server as
+connected. That check covered client startup only. The temporary library used
+to check the installer was never activated in Live.
+
+## Release evidence (1.0.0)
 
 This release targets Ableton Live 12.2 on Windows. Host Python is 3.10 or later. Other Live
 versions and operating systems have not been qualified against a running DAW.

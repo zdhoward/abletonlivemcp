@@ -31,7 +31,7 @@ args = []
 
 Codex uses the same stdio server; no Codex-specific server changes are needed.
 These configuration instructions follow the [official OpenAI MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
-An end-to-end Codex/Live session has not been qualified here. Deletion still requires
+We checked [read-only calls from Codex](validation.md) on Windows. Deletion requires
 the client's form-elicitation support, as described in [permissions](permissions.md).
 
 ### OpenCode
@@ -45,7 +45,8 @@ opencode mcp add --global abletonlive -- abletonlivemcp
 This registers the local stdio server in your user configuration. Omit `--global`
 to configure only the current project. Start a new OpenCode session and use the
 README's first-use prompt. `opencode mcp list` shows configured servers and their
-connection status. If the command cannot be found, replace the final
+connection status. If the first check reports no servers just after setup, wait a
+few seconds and run it again. If the command cannot be found, replace the final
 `abletonlivemcp` with its quoted [absolute executable path](#find-the-executable-path).
 
 See the [official OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/).
@@ -250,7 +251,9 @@ inspect Live's `Log.txt`. Use the folder for your exact version:
 - macOS: `~/Library/Preferences/Ableton/Live 12.2/Log.txt` (untested here)
 
 A warning from `live_hello` means the running script differs from the host's bundled
-copy. Reinstall the script and restart Live. An older, unauthenticated script may
+copy. Even with identical version numbers, a source checkout and a pip installation
+can have different line endings. Use the installer from the same environment as
+your client's server, then restart Live. An older, unauthenticated script may
 instead cause `protocol 2 verification failed`.
 
 If the MCP client cannot launch the command, point it at the absolute executable
