@@ -66,6 +66,8 @@ def _bounded(ctx, key, attribute, length):
         )
     # One bounded recording at a time: a second one would snapshot the first one's switches as
     # "before" and restore them to on after the first had turned them off.
+    if ctx.operations.blocking_task("meter_range") is not None:
+        raise Refused("transport_busy", "A meter range is using the transport")
     active = ctx.operations.blocking_task("record:")
     if active is not None:
         raise Refused(

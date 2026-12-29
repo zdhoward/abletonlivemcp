@@ -1,0 +1,23 @@
+[
+  {
+    "id": "monitoring-confirmation",
+    "phase": "offline_mcp",
+    "tools": ["live_check_confirmation"],
+    "steps": [
+      {"tool": "live_check_confirmation", "confirm": "decline", "expect": "refused:not_confirmed"},
+      {"tool": "live_check_confirmation", "confirm": "cancel", "expect": "refused:not_confirmed"},
+      {"tool": "live_check_confirmation", "confirm": "accept",
+       "assert": [{"path": "confirmed", "equals": true}, {"path": "applied", "equals": false}]}
+    ]
+  },
+  {
+    "id": "monitoring-audio-file",
+    "phase": "offline_mcp",
+    "tools": ["live_analyze_audio"],
+    "steps": [
+      {"tool": "live_analyze_audio", "args": {"seconds": 1, "file": "C:\\Windows\\Media\\almcp-final.wav"},
+       "expect": "refused:invalid_request", "expect_message": "outside the allowed roots"}
+    ],
+    "hook": "monitoring.check_audio_file"
+  }
+]

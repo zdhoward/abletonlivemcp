@@ -20,6 +20,7 @@ from . import (  # noqa: F401 - imported for their registrations
     experimental,
     files,
     library,
+    monitoring,
     notes,
     organize,
     racks,

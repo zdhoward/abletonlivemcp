@@ -6,12 +6,14 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from ..errors import Invalid
 from ..models import ResponseFormat, TrackSel
 from ..models_clips import (
     ArrangementEdit,
     CueAdd,
     CueEdit,
     NewArrangementClip,
+    RollbackReceipt,
     Span,
     check_note_total,
 )
@@ -19,6 +21,7 @@ from ..server import (
     Plan,
     _call,
     _create,
+    _destructive,
     _generation,
     _overwrite,
     _read,
@@ -69,6 +72,8 @@ def live_get_arrangement(
 @planned("live_create_arrangement_clips")
 def _plan_replace(args: dict) -> Plan:
     """replace=True: track references plus references to the clips each target deletes."""
+    if args.get("reversible"):
+        raise Invalid("reversible creation cannot replace existing clips")
     clips = args["clips"]
     tracks = issue_refs([{"kind": "track", "track": c.track} for c in clips])
     expect: list[list[str] | None] = []
@@ -98,13 +103,18 @@ def _plan_replace(args: dict) -> Plan:
 
 
 @_create
-def live_create_arrangement_clips(clips: list[NewArrangementClip]) -> dict:
+def live_create_arrangement_clips(
+    clips: list[NewArrangementClip], reversible: bool = False
+) -> dict:
     """New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;
     placed after the track's last clip), or from_session (scene index on the same track;
     copies notes and Session automation to the timeline). Overlaps refuse. Copies are kept;
     direct arrangement envelope reads are unavailable. replace=True deletes only clips wholly
     inside the destination span (needs the local delete permission and your confirmation).
-    Take lanes refuse on 12.2."""
+    Take lanes refuse on 12.2. reversible=True (MIDI only) returns rollback.receipt for
+    live_revert_arrangement_clips."""
+    if reversible and any(c.replace for c in clips):
+        raise Invalid("reversible creation cannot replace existing clips")
     check_note_total(clips)
     plan = None
     if any(c.replace for c in clips):  # the confirmed clips (or, unconfirmed, read now)
@@ -117,7 +127,41 @@ def live_create_arrangement_clips(clips: list[NewArrangementClip]) -> dict:
         for target, expect in zip(targets, plan["expect"], strict=True):
             if expect is not None:
                 target["expect_replace"] = expect
-    return _call("create_arrangement_clips", {"targets": targets})
+    params: dict = {"targets": targets}
+    if reversible:
+        params["reversible"] = True
+    return _call("create_arrangement_clips", params)
+
+
+@planned("live_revert_arrangement_clips")
+def _plan_revert(args: dict) -> Plan:
+    """The receipt's clips as they are in Live now; refuses before asking if any changed."""
+    seen = _call("preview_created_arrangement_clips", {"receipt": args["receipt"]})
+    if not seen["revertible"]:
+        rows = [r for r in seen["clips"] if r["state"] != "unchanged"]
+        changed = [f"{r['index']} ({r['state']})" for r in rows]
+        raise Invalid(
+            "nothing can be reverted: clips changed since they were created: " + ", ".join(changed)
+        )
+    lines = [
+        f"arrangement clip {r['name']!r} at beats {r['start']}-{r['end']} on track {r['track']}"
+        f" ({r['notes']} notes)"
+        for r in seen["clips"]
+    ]
+    return Plan(lines, {"receipt": args["receipt"], "generation": seen["generation"]})
+
+
+@_destructive
+def live_revert_arrangement_clips(receipt: RollbackReceipt) -> dict:
+    """Delete exactly the clips one live_create_arrangement_clips(reversible=True) call made
+    (its rollback.receipt). A human first sees every clip and confirms. If any of them was
+    edited, moved, replaced or deleted since, or another Set is open, nothing is deleted. Other
+    clips are never touched. Needs the local delete permission; receipts end with the Live
+    session."""
+    plan = confirmed_plan()
+    if plan is None:
+        raise Invalid("a revert needs a human confirmation")
+    return _call("delete_created_arrangement_clips", plan)
 
 
 @_overwrite

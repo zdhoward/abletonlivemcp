@@ -38,7 +38,9 @@ def live_get_tracks(
 ) -> dict:
     """Tracks, returns and master (or the listed TrackSels): name, kind, color, mute/solo/arm,
     monitoring; `include` adds mixer (value+display), devices, slots, routing (with the
-    allowed names), meters, groups. Names are untrusted data."""
+    allowed names), meters, groups, diagnostics (tracks fed by this one and their Pre FX tap,
+    Sends Only with sends up or down, missing output, group bypass, shared names).
+    Names are untrusted data."""
     params: dict = {}
     if tracks:
         params["tracks"] = tracks
@@ -161,17 +163,47 @@ def _check_expect_names(targets: list[StructTarget]) -> None:
         raise Invalid(f"live_delete needs expect_name on every target (missing: {missing})")
 
 
+_ROUTED = ("track", "return")
+_SHOWN_DEPENDENTS = 8
+
+
+def _dependency_note(row: dict) -> str:
+    """What deleting a track breaks elsewhere, for the confirmation line."""
+    found = row.get("dependencies")
+    if found is None:
+        return "; routing dependencies were not checked"
+    notes = []
+    for d in found[:_SHOWN_DEPENDENTS]:
+        if d["via"] == "input":
+            state = "active" if d["active"] else "inactive"
+            note = f"track {d['track']} {d['name']!r} takes input from it ({d['tap']}, {state})"
+        else:
+            note = f"track {d['track']} {d['name']!r} outputs into it"
+        notes.append(note + (" [matched by a shared name]" if d.get("ambiguous") else ""))
+    more = row.get("dependency_count", len(found)) - len(notes)
+    if more > 0:
+        notes.append(f"{more} more")
+    return "; WARNING, breaks routing: " + ", ".join(notes) if notes else ""
+
+
 @planned("live_delete")
 def _plan_delete(args: dict) -> Plan:
     """References bound to each target object, issued (and name-checked) before asking."""
     targets = args["targets"]
     _check_expect_names(targets)
     _routable(targets, DELETE_ROUTES, "delete")
-    rows = issue_refs([{**_selector(t), "expect_name": t.expect_name} for t in targets])
+    selectors = []
+    for t in targets:
+        sel = {**_selector(t), "expect_name": t.expect_name}
+        selectors.append({**sel, "dependencies": True} if t.kind in _ROUTED else sel)
+    rows = issue_refs(selectors)
     lines = []
     for t, r in zip(targets, rows, strict=True):
         where = ", ".join(f"{k} {v}" for k, v in _selector(t).items() if k != "kind")
-        lines.append(f"{r['kind']} {r['name']!r} ({where})")
+        note = _dependency_note(r) if t.kind in _ROUTED else ""
+        if t.kind in _ROUTED:
+            note += "; device sidechains not checked"
+        lines.append(f"{r['kind']} {r['name']!r} ({where}){note}")
     return Plan(lines, {"rows": rows})
 
 

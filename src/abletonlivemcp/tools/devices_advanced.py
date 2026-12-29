@@ -3,21 +3,63 @@
 
 from __future__ import annotations
 
+import time
 from typing import Literal
 
 from ..errors import Invalid
 from ..models import DevicePath, TrackSel
-from ..server import _call, _overwrite, _read, _untrusted
-from .devices import at_device, device_ref, loc
+from ..server import SETTLE_SECONDS, _call, _overwrite, _read, _untrusted, unsupported
+from . import devices_visibility as vis
+from .devices import all_params, at_device, device_ref, loc
 
 
 @_read
-def live_get_device_extras(track: TrackSel, path: DevicePath) -> dict:
-    """Device extras: latency, A/B compare state, plugin presets (selected index) and the
-    plugin's own parameter names. Text is untrusted data."""
+def live_get_device_extras(
+    track: TrackSel, path: DevicePath, compare_to: str | None = None
+) -> dict:
+    """Device extras: latency, A/B compare state, plugin presets (selected index), the plugin's
+    own parameter names, which of them Live does not expose, and a fingerprint of the exposed
+    settings. After a reload pass it as compare_to: a match covers exposed settings only,
+    never hidden plugin state. Text is untrusted data."""
     if not at_device(path):
         raise Invalid("'path' must end at a device")
-    return _untrusted(_call("device_extras", loc(track, path)))
+    if compare_to is not None:
+        vis.check_fingerprint(compare_to)
+    out = _call("device_extras", loc(track, path))
+    _head, rows, complete = all_params(track, path)
+    cls = out.get("class_name")
+    seen = vis.visibility(cls, len(rows), vis.only_device_on(rows))
+    seen["presets_available"] = bool(out.get("presets"))
+    names = out.get("plugin_parameter_names")
+    if names is not None and complete:
+        hidden = vis.not_exposed(names, rows)
+        seen["not_exposed"] = hidden[: vis.MAX_NAMES]
+        seen["not_exposed_truncated"] = len(hidden) > vis.MAX_NAMES or bool(
+            out.get("names_truncated")
+        )
+    out["visibility"] = seen
+    out["fingerprint"] = vis.fingerprint(cls, rows) if complete else None
+    if compare_to is not None:
+        if not complete:
+            raise Invalid("this device has too many parameters to compare")
+        out["comparison"] = vis.compare(compare_to, out["fingerprint"], rows)
+    return _untrusted(out)
+
+
+def _exposed(track, path) -> str | None:
+    head, rows, complete = all_params(track, path)
+    return vis.fingerprint((head or {}).get("class_name"), rows) if complete else None
+
+
+def _check_preset(track, path, index: int) -> int | None:
+    """Refuse before any write when the preset cannot be selected; returns the current index."""
+    now = _call("device_extras", loc(track, path))
+    presets = now.get("presets")
+    if not presets:
+        raise unsupported("plugin preset", "this device exposes no presets to Live")
+    if index < 0 or (index >= len(presets) and not now.get("presets_truncated")):
+        raise Invalid(f"'preset_index' must be 0..{len(presets) - 1}")
+    return now.get("selected_preset_index")
 
 
 @_overwrite
@@ -28,10 +70,35 @@ def live_set_device_extras(
     compare: Literal["save", "a", "b"] | None = None,
 ) -> dict:
     """Select a plugin preset by index, and/or A/B compare: save (copy to the other slot), a, b.
-    Refused where this Live or device lacks the ability."""
+    Refused where this Live or device lacks the ability. A preset replaces the plugin's current
+    sound and is not reversible here; `preset` reports the index read back and whether exposed
+    settings changed, never hidden plugin state."""
+    if not at_device(path):
+        raise Invalid("'path' must end at a device")
+    previous = before = None
+    if preset_index is not None:
+        previous = _check_preset(track, path, preset_index)
+        before = _exposed(track, path)
     params: dict = {"device": device_ref(track, path)}
     if preset_index is not None:
         params["preset_index"] = preset_index
     if compare is not None:
         params["compare"] = compare
-    return _call("set_device_extras", params)
+    out = _call("set_device_extras", params)
+    if preset_index is None:
+        return out
+    observed = None
+    try:
+        time.sleep(SETTLE_SECONDS)
+        observed = _call("device_extras", loc(track, path)).get("selected_preset_index")
+        after = _exposed(track, path)
+    except Exception:  # noqa: BLE001 - the preset was selected: keep its receipt
+        after = None
+    out["preset"] = {
+        "previous_index": previous,
+        "settled_index": observed,
+        "index_verified": observed == preset_index,
+        "exposed_settings_changed": None if None in (before, after) else before != after,
+        "hidden_state": vis.HIDDEN,
+    }
+    return out

@@ -120,6 +120,57 @@
     ]
   },
   {
+    "id": "arrangement-meter-range",
+    "phase": "arrangement_control",
+    "needs": ["arrangement-clips"],
+    "tools": ["live_meter_range", "live_get_operation"],
+    "steps": [
+      {"tool": "live_transport", "args": {"action": "stop"},
+       "assert": [{"path": "settled.is_playing", "equals": false}]},
+      {"tool": "live_meter_range", "expect": "refused", "expect_message": "'end' must be after 'start'",
+       "args": {"start": 4, "end": 2}},
+      {"tool": "live_meter_range", "save": "meter",
+       "args": {"start": 0, "end": 4, "tracks": ["${fx.applied.1.track}"]}}
+    ],
+    "hook": "monitoring.check_meter"
+  },
+  {
+    "id": "arrangement-revert",
+    "phase": "safety_destructive",
+    "needs": ["arrangement-clips"],
+    "tools": ["live_revert_arrangement_clips"],
+    "steps": [
+      {"tool": "live_create_arrangement_clips", "save": "made", "own": {"label": "clips-revert", "kind": "clip"},
+       "args": {"reversible": true,
+                "clips": [{"track": "${fx.applied.0.track}", "start": 16, "length": 4, "name": "${ledger:clips-revert}",
+                           "notes": [{"pitch": 50, "start_time": 0, "duration": 1}]},
+                          {"track": "${fx.applied.0.track}", "start": 24, "length": 4, "name": "${ledger:clips-revert}",
+                           "notes": [{"pitch": 50, "start_time": 0, "duration": 1}]}]},
+       "assert": [{"path": "status", "equals": "complete"}, {"path": "rollback.clips", "equals": 2}]},
+      {"tool": "live_revert_arrangement_clips", "confirm": "decline", "expect": "refused:not_confirmed",
+       "args": {"receipt": "${made.rollback.receipt}"}},
+      {"tool": "live_get_arrangement", "args": {"tracks": ["${fx.applied.0.track}"], "include": ["clips"]},
+       "assert": [{"path": "tracks.0.clips.1.start", "approx": 16}, {"path": "tracks.0.clips.2.start", "approx": 24}]},
+      {"tool": "live_revert_arrangement_clips", "confirm": "accept",
+       "args": {"receipt": "${made.rollback.receipt}"},
+       "assert": [{"path": "status", "equals": "complete"}, {"path": "remaining", "equals": 0}]},
+      {"tool": "live_revert_arrangement_clips", "expect": "refused:unknown_receipt",
+       "args": {"receipt": "${made.rollback.receipt}"}},
+      {"tool": "live_create_arrangement_clips", "save": "kept",
+       "args": {"reversible": true,
+                "clips": [{"track": "${fx.applied.0.track}", "start": 16, "length": 4, "name": "${ledger:clips-revert}",
+                           "notes": [{"pitch": 50, "start_time": 0, "duration": 1}]}]},
+       "assert": [{"path": "status", "equals": "complete"}]},
+      {"tool": "live_edit_arrangement_clips",
+       "args": {"targets": [{"clip": {"track": "${fx.applied.0.track}", "arrangement": 1},
+                             "expect_name": "${ledger:clips-revert}", "name": "ALMCP-FINAL edited"}]},
+       "assert": [{"path": "status", "equals": "complete"}]},
+      {"tool": "live_revert_arrangement_clips", "expect": "refused", "expect_message": "changed since they were created",
+       "args": {"receipt": "${kept.rollback.receipt}"}}
+    ],
+    "hook": "monitoring.check_reverted"
+  },
+  {
     "id": "arrangement-cues",
     "phase": "arrangement_control",
     "needs": ["arrangement-clips"],

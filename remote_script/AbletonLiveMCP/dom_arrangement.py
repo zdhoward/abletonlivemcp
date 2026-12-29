@@ -11,6 +11,7 @@ observe the playhead, toggle on a later tick, observe the cue where Live puts it
 
 import math
 
+from . import arrangement_rollback
 from .core import Invalid
 from .dom_clips import (
     MAX_NEW_LENGTH,
@@ -276,8 +277,11 @@ def _overlaps(parent, start, end):
 
 
 def create_arrangement_clips(ctx, p, t):
-    """New arrangement clips on regular tracks, never over an existing clip."""
+    """New arrangement clips on regular tracks, never over an existing clip. With
+    ``reversible`` (MIDI only) the reply's ``rollback`` holds a receipt for a scoped revert."""
     items, resolved = p.get("targets"), t["targets"]
+    reversible = flag(p, "reversible", "params")
+    made = []  # (track, clip) of each completed item
     planned = {}  # id(track) -> [(start, end)] reserved by earlier items
 
     def validate(i, item):
@@ -286,6 +290,10 @@ def create_arrangement_clips(ctx, p, t):
         if resolved[i].path[-1][0] != "track":
             raise Invalid(f"{where}: arrangement clips go on regular tracks")
         kind = item.get("kind", "midi")
+        if reversible and kind != "midi":
+            raise Invalid(f"{where}: reversible is only supported for MIDI clips")
+        if reversible and item.get("replace"):
+            raise Invalid(f"{where}: reversible creation cannot replace existing clips")
         if kind == "from_session":
             require(ctx, "arrangement.from_session")
         if item.get("take_lane") is not None:
@@ -373,6 +381,9 @@ def create_arrangement_clips(ctx, p, t):
         if len(new) != 1:
             raise RuntimeError(f"expected 1 new arrangement clip, found {len(new)}")
         clip = new[0]
+        if reversible:
+            # Keep an identifiable clip even if setting its name or adding notes fails.
+            made.append((track, clip))
         if e["kind"] == "from_session" and (
             abs(clip.start_time - e["start"]) > EPS
             or abs(clip.end_time - (e["start"] + e["length"])) > EPS
@@ -389,7 +400,10 @@ def create_arrangement_clips(ctx, p, t):
             row["note_ids"] = list(ids or ())
         return row
 
-    return two_pass(items, validate, write)
+    out = two_pass(items, validate, write)
+    if reversible:
+        out["rollback"] = arrangement_rollback.record(ctx, made)
+    return out
 
 
 class _Kind:
@@ -822,6 +836,8 @@ def set_cue_points(ctx, p, t):
         queue.append(("add", time_, name))
     if len(queue) > CUE_ACTIONS:
         raise Invalid(f"at most {CUE_ACTIONS} adds + deletes per call")
+    if (queue or jump is not None) and ctx.operations.blocking_task("meter_range") is not None:
+        raise Refused("transport_busy", "A meter range is using the transport")
     if queue:
         require(ctx, "cue.edit", ((song, "set_or_delete_cue"), (song, "is_cue_point_selected")))
         if jump is not None:
@@ -874,4 +890,15 @@ METHODS = {
     "create_arrangement_clips": (create_arrangement_clips, WRITE, (("targets", "ref", "track"),)),
     "edit_arrangement_clips": (edit_arrangement_clips, WRITE, (("targets", "ref", "arr_clip"),)),
     "set_cue_points": (set_cue_points, WRITE, (("cues", "cue", "cue"),)),
+    "preview_created_arrangement_clips": (
+        arrangement_rollback.preview_created_arrangement_clips,
+        READ,
+        None,
+    ),
+    # No reference targets: the gate then requires the current 'generation'.
+    "delete_created_arrangement_clips": (
+        arrangement_rollback.delete_created_arrangement_clips,
+        WRITE,
+        (),
+    ),
 }

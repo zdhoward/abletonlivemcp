@@ -31,7 +31,9 @@ instance). ``step()`` runs once per tick: it returns None (still pending) or a r
 (``ready``); a raise or the timeout makes it ``unknown`` (reason ``error:<Type>`` or
 ``timeout``) with ``may_have_applied``. A result with ``status: "not_applied"`` makes it
 ``failed`` (reason ``not_applied``); ``status: "ambiguous"`` (a change the task cannot attribute
-to its own write) makes it ``unknown`` (reason ``ambiguous_change``). A step that changes the
+to its own write) makes it ``unknown`` (reason ``ambiguous_change``); ``status: "unknown"`` makes
+it ``unknown`` with the step's own ``code`` as reason and its evidence kept in ``result`` (a chain
+load that landed elsewhere: ``landed_outside_target``). A step that changes the
 Set rereads the write policy first (``Safety.check_policy``, the direct-call gate) and stops
 when it now refuses (cue tasks); the record task's restore and a load's observation are not
 gated (they only return to or read the prior state). A task never blocks loads, never
@@ -218,9 +220,18 @@ class Operations:
         """The registry's clock (task deadlines are on it)."""
         return self._clock()
 
-    def start_task(self, kind, step, timeout=MAX_TASK_TIMEOUT, finalize=None, hold=None):
+    def start_task(
+        self,
+        kind,
+        step,
+        timeout=MAX_TASK_TIMEOUT,
+        finalize=None,
+        hold=None,
+        limit=MAX_TASK_TIMEOUT,
+    ):
         """Record a step task (cue protocol etc.); returns its snapshot. Refused when the ring is
-        full of unresolved records. ``finalize`` and ``hold``: see the module docstring."""
+        full of unresolved records. ``finalize`` and ``hold``: see the module docstring.
+        ``limit``: the timeout's cap; only a task that plays a range raises it (dom_meter)."""
         if not isinstance(kind, str) or not kind or not callable(step):
             raise ValueError("internal: a task needs a kind and a step callable")
         for old_id in [i for i, o in self._ring.items() if o.state in (READY, FAILED)]:
@@ -229,7 +240,7 @@ class Operations:
             del self._ring[old_id]
         if len(self._ring) >= RING:
             raise Refused("operations_full", "too many unresolved operations; reset the session")
-        timeout = min(max(float(timeout), 0.1), MAX_TASK_TIMEOUT)
+        timeout = min(max(float(timeout), 0.1), limit)
         task = Task(
             secrets.token_hex(8),
             kind,
@@ -306,6 +317,8 @@ class Operations:
                 return self._finish(task, UNKNOWN, "cleanup_failed")
             if task.result.get("status") == "ambiguous":  # a change it cannot attribute
                 return self._finish(task, UNKNOWN, "ambiguous_change")
+            if task.result.get("status") == "unknown":  # the step's own code and evidence
+                return self._finish(task, UNKNOWN, task.result.get("code"))
             task.hold = None
             self._finish(task, READY, None)
         return None

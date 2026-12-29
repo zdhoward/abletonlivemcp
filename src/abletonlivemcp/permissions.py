@@ -43,7 +43,7 @@ DELETING = {
 
 def deletes(tool: str, args: dict | None) -> bool:
     """True when this call of ``tool`` with ``args`` deletes something."""
-    if tool == "live_delete":
+    if tool in {"live_delete", "live_revert_arrangement_clips"}:
         return True
     entry = DELETING.get(tool)
     return entry is not None and args is not None and bool(entry[0](args))
@@ -52,7 +52,7 @@ def deletes(tool: str, args: dict | None) -> bool:
 def required_permissions(tool: str, args: dict | None = None) -> frozenset[str]:
     if tool == "live_delete":
         return frozenset({"delete"})
-    if tool in {"live_transport", "live_launch", "live_view"}:
+    if tool in {"live_transport", "live_meter_range", "live_launch", "live_view"}:
         return frozenset({"transport"})
     if tool == "live_export_midi":
         return frozenset({"files"})

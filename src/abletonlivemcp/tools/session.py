@@ -9,6 +9,7 @@ from pydantic import Field
 from .. import server
 from ..errors import Invalid
 from ..install import packaged_identity
+from ..models import TrackSel
 from ..models_control import (
     Bpm,
     Groove,
@@ -121,6 +122,22 @@ def live_transport(action: TransportAction, beats: float | None = None) -> dict:
         return {**reply, "settled": None, "verification": verification}
     keys = ("is_playing", "current_song_time", "tempo")
     return {**reply, "settled": {k: state.get(k) for k in keys}}
+
+
+@_control
+def live_meter_range(
+    start: Annotated[float, Field(ge=0)],
+    end: Annotated[float, Field(gt=0)],
+    tracks: Annotated[list[TrackSel], Field(max_length=16)] | None = None,
+    min_samples: Annotated[int, Field(ge=2, le=100)] = 5,
+) -> dict:
+    """Play beats start..end once (<= 30 s, audible) and sample the output meters of `tracks`
+    together, Main always included (16 at most). Needs a stopped transport, no recording.
+    Returns an operation: poll live_get_operation. ready = result.measurement; failed =
+    result.rejected (wrong position, user change, too few samples). Playhead and loop are
+    restored. Values are Live's 0..1 meter positions about 10 times a second, not dB."""
+    params = {"start": start, "end": end, "tracks": tracks or [], "min_samples": min_samples}
+    return _call("meter_range", {**params, "generation": _generation()})
 
 
 @_control

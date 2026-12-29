@@ -446,7 +446,33 @@ def _untrusted(name: str, payload: Any) -> type:
     )
 
 
+@open_output
+class AudioAnalysis(TypedDict):
+    snapshot: str
+    source: Row
+    metrics: Row
+    comparison: NotRequired[Row]
+
+
+@open_output
+class ConfirmationTest(TypedDict):
+    confirmed: bool
+    applied: bool
+
+
+@open_output
+class MeterRange(TypedDict):
+    operation: Row
+    units: str
+    tracks: list[Any]
+    seconds: float
+
+
 TOOL_OUTPUTS: dict[str, type] = {
+    "live_check_confirmation": ConfirmationTest,
+    "live_analyze_audio": _untrusted("AnalysisReply", AudioAnalysis),
+    "live_meter_range": MeterRange,
+    "live_revert_arrangement_clips": WriteReceipt,
     "live_hello": Hello,
     "live_get_session": _untrusted("SessionReply", SessionState),
     "live_set_session": _untrusted("SessionWriteReply", WriteReceipt),

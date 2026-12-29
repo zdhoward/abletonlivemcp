@@ -36,7 +36,8 @@ abletonlivemcp = "abletonlivemcp.server:main"
 abletonlivemcp-install = "abletonlivemcp.install:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+audio = ["numpy>=1.26", "scipy>=1.11", "soundfile>=0.12", "pyloudnorm>=0.1.1", "sounddevice>=0.5"]
+dev = ["pytest>=8", "ruff>=0.6", "zx-ableton-live-mcp[audio]"]
 
 # One version source, shared with the Remote Script (live_hello compares the two).
 [tool.hatch.version]

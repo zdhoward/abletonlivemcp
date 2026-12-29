@@ -17,10 +17,17 @@ to false enables only the listed capabilities:
 
 | Permission | Allows |
 | --- | --- |
-| `transport` | Playback, launches, selection, and view changes |
+| `transport` | Playback, range metering, launches, selection, and view changes |
 | `edit` | Track/clip/device edits, recording, chain builds, and undo/redo |
 | `files` | MIDI export; MIDI import additionally requires `edit` |
 | `delete` | Deletion, with human form confirmation at the MCP layer (see below) |
+
+`live_revert_arrangement_clips` needs both `edit` and `delete` and a fresh confirmation.
+The optional `live_check_confirmation` probe checks for an explicit boolean true. It works
+in read-only mode, makes no changes and grants no permission for later calls.
+
+Host audio analysis requires the monitoring toolset and explicit audio roots or a selected
+input. Read-only mode allows these measurements. MIDI file roots grant no audio access.
 
 `delete` covers `live_delete` and every call that deletes as part of another tool: cue deletes
 in `live_set_cue_points` (`action: "delete"`), `live_create_clips(if_exists="replace")` and

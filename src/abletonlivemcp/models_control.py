@@ -185,7 +185,9 @@ class MixerEdit(_LeanTarget):
     cue_volume_db: Db | None = None
 
 
-IncludeTracks = Literal["mixer", "devices", "slots", "routing", "meters", "groups"]
+IncludeTracks = Literal[
+    "mixer", "devices", "slots", "routing", "meters", "groups", "diagnostics"
+]
 
 
 # ---- scenes and launch ------------------------------------------------------------------------

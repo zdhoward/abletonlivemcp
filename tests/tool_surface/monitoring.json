@@ -1,0 +1,115 @@
+[
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Measure a WAV/FLAC in AUDIO_ROOTS or the operator-selected AUDIO_INPUT loopback now.\nSupply a previous snapshot for equal-duration loudness-matched band deltas. No audio saved.\nExternal routing and matching musical positions must be verified separately.",
+  "inputSchema": {
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "reference": {
+     "pattern": "^[a-f0-9]{32}$",
+     "type": "string"
+    },
+    "seconds": {
+     "maximum": 30,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "start_seconds": {
+     "default": 0,
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "seconds"
+   ],
+   "type": "object"
+  },
+  "name": "live_analyze_audio",
+  "outputSchema": {
+   "$defs": {
+    "AudioAnalysis": {
+     "additionalProperties": true,
+     "properties": {
+      "comparison": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "metrics": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "snapshot": {
+       "type": "string"
+      },
+      "source": {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     },
+     "required": [
+      "snapshot",
+      "source",
+      "metrics"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/AudioAnalysis"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Analyze audio"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Test the client's Apply form without touching Live or authorizing another call.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "live_check_confirmation",
+  "outputSchema": {
+   "additionalProperties": true,
+   "properties": {
+    "applied": {
+     "type": "boolean"
+    },
+    "confirmed": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "confirmed",
+    "applied"
+   ],
+   "type": "object"
+  },
+  "title": "Check confirmation"
+ }
+]

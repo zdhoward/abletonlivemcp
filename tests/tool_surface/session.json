@@ -289,6 +289,83 @@
  },
  {
   "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Play beats start..end once (<= 30 s, audible) and sample the output meters of `tracks`\ntogether, Main always included (16 at most). Needs a stopped transport, no recording.\nReturns an operation: poll live_get_operation. ready = result.measurement; failed =\nresult.rejected (wrong position, user change, too few samples). Playhead and loop are\nrestored. Values are Live's 0..1 meter positions about 10 times a second, not dB.",
+  "inputSchema": {
+   "properties": {
+    "end": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "min_samples": {
+     "default": 5,
+     "maximum": 100,
+     "minimum": 2,
+     "type": "integer"
+    },
+    "start": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "tracks": {
+     "items": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
+        "type": "string"
+       }
+      ],
+      "description": "Track index, \"return:N\" or \"master\""
+     },
+     "maxItems": 16,
+     "type": "array"
+    }
+   },
+   "required": [
+    "start",
+    "end"
+   ],
+   "type": "object"
+  },
+  "name": "live_meter_range",
+  "outputSchema": {
+   "additionalProperties": true,
+   "properties": {
+    "operation": {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    "seconds": {
+     "type": "number"
+    },
+    "tracks": {
+     "items": {},
+     "type": "array"
+    },
+    "units": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "operation",
+    "units",
+    "tracks",
+    "seconds"
+   ],
+   "type": "object"
+  },
+  "title": "Meter range"
+ },
+ {
+  "annotations": {
    "destructiveHint": true,
    "idempotentHint": true,
    "openWorldHint": false,

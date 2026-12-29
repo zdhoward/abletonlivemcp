@@ -100,12 +100,15 @@ def test_domain_modules_use_relative_imports_and_the_stdlib_only():
                 if node.level == 0:
                     assert node.module.split(".")[0] in allowed, path.name
                 elif node.module is None and path.name != "dom_probe.py":
-                    assert all(a.name.startswith("dom_") for a in node.names), path.name
+                    assert all(
+                        a.name.startswith("dom_") or a.name == "arrangement_rollback"
+                        for a in node.names
+                    ), path.name
                 elif node.module is None:
                     # the fixed probe table: only the flat probe_pNN modules
                     assert all(re.fullmatch(r"probe_p\d\d", a.name) for a in node.names)
                 else:
-                    ok = node.module in ("core", "dom_common") or (
+                    ok = node.module in ("core", "dom_common", "devices_placement") or (
                         node.module.startswith("dom_") and node.module != "dom_probe"
                     )
                     assert ok, (path.name, node.module)

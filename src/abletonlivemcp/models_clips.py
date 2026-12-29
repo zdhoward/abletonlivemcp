@@ -153,6 +153,10 @@ class NewArrangementClip(Model):
     take_lane: Index | None = None
 
 
+# The random token a reversible creation returns as rollback.receipt.
+RollbackReceipt = Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+
 class ArrangementEdit(ClipFields):
     clip: ArrangementClipAddr
     expect_name: ExpectName | None = None

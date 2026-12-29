@@ -8,12 +8,14 @@ Two load routes:
   a rack chain or a drum pad. Each target kind has its own capability gate. Placement is observed
   by a bounded identity diff on the target container in an ``operations.start_task`` step: one
   new device, appended, stable across two ticks. Anything else is ``unknown``, quarantines that
-  target (and, for chain/pad loads, the capability), and is never retried.
+  target (and, for chain/pad loads, the capability), and is never retried. A chain/pad load seen
+  elsewhere on the owner track reports the expected and observed locations in its record.
 """
 
 from itertools import islice
 
 from .core import Invalid, log_failure, public_error
+from .devices_placement import Placement
 from .dom_common import (
     BROWSER_ROOTS,
     LIST_LIMIT,
@@ -451,7 +453,8 @@ def load_device(ctx, p, t):
     if not getattr(item, "is_loadable", False):
         raise Refused("unsupported_item", f"{item.name!r} is not loadable")
     _select(ctx, owner, rack, tkind, ref, before[-1] if before else None)
-    owner_before = tuple(owner.devices)
+    inside = tkind in ("chain", "drum_pad")
+    placement = Placement(ctx.song, ref, len(before)) if inside else None
     seen = {}
 
     def step():
@@ -459,9 +462,10 @@ def load_device(ctx, p, t):
         n = len(before)
         if len(cur) < n or not same_items(cur[:n], before):
             raise RuntimeError("layout_changed")
-        if tkind in ("chain", "drum_pad") and not same_items(tuple(owner.devices), owner_before):
-            quarantine(ctx, cap, "a chain/pad load changed the owner track")
-            raise RuntimeError("landed_outside_target")
+        outside = placement.outside_change() if placement else None
+        if outside is not None:
+            quarantine(ctx, cap, "a chain/pad load changed another container of its track")
+            return outside
         extra = cur[n:]
         if not extra:
             return None

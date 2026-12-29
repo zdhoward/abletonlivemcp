@@ -17,18 +17,25 @@ import re
 from .core import Invalid
 from .dom_common import (
     BATCH_LIMIT,
+    DEPENDENT_LIMIT,
     LIST_LIMIT,
     READ,
     SAMPLE_LIMIT,
     WRITE,
     _index,
     _number,
+    _same,
     for_deletion,
     owner_node,
     position_of,
     require,
+    routable_tracks,
+    route_category,
+    route_dependents,
+    routed_positions,
     run_writes,
 )
+from .dom_common import peek as _get
 
 # safety.ANY_KIND; importing it from .safety is circular (safety imports every dom_* first).
 ANY_KIND = "any"
@@ -44,7 +51,7 @@ CAPABILITIES = {
     "track.duplicate": ("unverified", "P-05: shape known; final proof decides"),
 }
 
-INCLUDES = ("mixer", "devices", "slots", "routing", "meters", "groups")
+INCLUDES = ("mixer", "devices", "slots", "routing", "meters", "groups", "diagnostics")
 MONITORING = {"in": 0, "auto": 1, "off": 2}
 CROSSFADE = {"A": 0, "none": 1, "B": 2}
 DB_TOLERANCE = 0.05
@@ -52,13 +59,6 @@ BISECT_STEPS = 16
 SLOT_LIMIT = 64
 ROUTING_LIMIT = 32
 _DB = re.compile(r"^\s*(-?inf|-?\d+(?:\.\d+)?)\s*dB\s*$")
-
-
-def _get(obj, attribute, default=None):
-    try:
-        return getattr(obj, attribute)
-    except Exception:  # noqa: BLE001 - a read never fails the whole reply
-        return default
 
 
 # ---- legacy internal methods ----------------------------------------------------------------
@@ -217,6 +217,113 @@ def _routing(track):
     return out
 
 
+class _Diagnostics:
+    """Routing findings for one get_tracks call; the whole Set's routing is scanned once."""
+
+    def __init__(self, song):
+        self.master = song.master_track
+        self.rows = routable_tracks(song)
+        self.dependents = route_dependents(self.rows)
+        names = {}
+        for sel, track in self.rows:
+            names.setdefault(track.name, []).append(sel)
+        self.shared = {name: sels for name, sels in names.items() if len(sels) > 1}
+
+    def _output(self, track):
+        """``(state, position)``: where the output goes, and the target's position in ``rows``
+        when it is exactly one track."""
+        route = _get(track, "output_routing_type")
+        if route is None:
+            return "unknown", None
+        label = str(_get(route, "display_name") or "").strip().lower()
+        category = route_category(route)
+        if label == "sends only":
+            return "sends_only", None
+        if category == "invalid" or label in ("", "no output"):
+            return "missing", None
+        found = routed_positions(self.rows, route)
+        at = found[0] if len(found) == 1 else None
+        group = _get(track, "group_track")
+        if group is not None and (
+            category == "parent_group_track"
+            or label == "group"
+            or (at is not None and _same(self.rows[at][1], group))
+        ):
+            return "group", None
+        if found:
+            return "track", at
+        if category == "master" or _same(_get(route, "attached_object"), self.master):
+            return "main", None
+        return ("main" if label in ("master", "main") else "other"), None
+
+    def _reaches_group(self, track):
+        """Whether the output arrives at the track's own group, directly or through tracks in
+        between. None when a hop cannot be identified."""
+        group = _get(track, "group_track")
+        for _ in range(len(self.rows) + 1):
+            state, at = self._output(track)
+            if state == "group":
+                track = _get(track, "group_track")
+            elif state == "track" and at is not None:
+                track = self.rows[at][1]
+            else:
+                return None if state in ("unknown", "track") else False
+            if _same(track, group):
+                return True
+        return False
+
+    def row(self, track):
+        if track == self.master:
+            return {"output": None, "consumers": [], "consumer_count": 0, "issues": []}
+        issues = []
+
+        def issue(code, message):
+            issues.append({"code": code, "message": message})
+
+        state, at = self._output(track)
+        output = {"state": state}
+        if at is not None:
+            output["track"] = self.rows[at][0]
+        if state == "sends_only":
+            sends = list(_get(_get(track, "mixer_device"), "sends", ()) or ())
+            up = [i for i, s in enumerate(sends) if s.value > s.min]
+            output["active_sends"] = up
+            if up:
+                issue("sends_only_active", f"output is Sends Only; heard only through sends {up}")
+            else:
+                issue("sends_only_silent", "output is Sends Only and every send is down: silent")
+        elif state == "missing":
+            issue("missing_output", "the track has no working output destination")
+        if (
+            _get(track, "group_track") is not None
+            and state not in ("missing", "unknown")
+            and self._reaches_group(track) is False
+        ):
+            issue("group_bypass", "the output does not pass through the track's own group")
+
+        position = next(n for n, (_sel, t) in enumerate(self.rows) if _same(t, track))
+        consumers = [d for d in self.dependents[position] if d["via"] == "input"]
+        live = [d["track"] for d in consumers if d["pre_fx"] and d["active"]]
+        if live and _get(track, "mute"):
+            issue(
+                "muted_source_in_use",
+                f"muted, but tracks {live[:DEPENDENT_LIMIT]} still take its Pre FX signal; "
+                "deleting it would cut them off",
+            )
+        if track.name in self.shared:
+            issue(
+                "ambiguous_name",
+                f"tracks {self.shared[track.name]} share this name, so a routing display name "
+                "cannot tell them apart",
+            )
+        return {
+            "output": output,
+            "consumers": consumers[:DEPENDENT_LIMIT],
+            "consumer_count": len(consumers),
+            "issues": issues,
+        }
+
+
 def _track_row(ctx, sel, track, include):
     song = ctx.song
     kind = _kind(song, track)
@@ -283,10 +390,14 @@ def get_tracks(ctx, p):
         sels = _all_selectors(song)
     elif not isinstance(sels, list) or not 1 <= len(sels) <= LIST_LIMIT:
         raise Invalid(f"'tracks' must be a list of 1..{LIST_LIMIT} track selectors")
+    diagnostics = _Diagnostics(song) if "diagnostics" in include else None
     rows = []
     for sel in sels:
         _kind_name, track, _snap = owner_node(song, sel)
-        rows.append(_track_row(ctx, sel, track, include))
+        row = _track_row(ctx, sel, track, include)
+        if diagnostics is not None:
+            row["diagnostics"] = diagnostics.row(track)
+        rows.append(row)
     return {
         "generation": ctx.safety.generation,
         "track_count": len(song.tracks),

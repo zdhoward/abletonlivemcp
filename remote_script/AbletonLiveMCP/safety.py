@@ -88,6 +88,7 @@ from . import (
     dom_drums,
     dom_editing,
     dom_labels,
+    dom_meter,
     dom_notes,
     dom_probe,
     dom_racks,
@@ -137,6 +138,7 @@ DOMAINS = (
     dom_view,
     dom_devx,
     dom_labels,
+    dom_meter,
     dom_probe,
 )
 # Executed by the gate itself (handlers.make_dispatch), never by a domain handler.
@@ -326,10 +328,13 @@ DELETING = {
 
 def method_permissions(method, params=None):
     """Every local permission a write of ``method`` with ``params`` needs."""
+    if method == "delete_created_arrangement_clips":
+        return frozenset({"edit", "delete"})
     if method.startswith("delete_"):
         return frozenset({"delete"})
     if method in {
-        "transport", "play", "stop", "launch", "fire_scene", "fire_clip", "view", "select"
+        "transport", "meter_range", "play", "stop", "launch", "fire_scene", "fire_clip",
+        "view", "select",
     }:
         return frozenset({"transport"})
     test = DELETING.get(method)

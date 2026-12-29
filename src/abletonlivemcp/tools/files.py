@@ -25,28 +25,26 @@ NOTE_PAGE = READ_PAGE  # the bridge read page (a larger page cannot be encoded)
 IMPORT_NOTES = 1000
 
 
-def file_roots() -> list[Path]:
-    raw = os.environ.get("ABLETONLIVEMCP_FILE_ROOTS")
+def file_roots(variable="ABLETONLIVEMCP_FILE_ROOTS") -> list[Path]:
+    raw = os.environ.get(variable)
     if not raw or not raw.strip():
-        raise Invalid("set ABLETONLIVEMCP_FILE_ROOTS to explicit MIDI import/export folders")
+        raise Invalid(f"set {variable} to explicit allowed folders")
     roots = [Path(r) for r in raw.split(os.pathsep) if r.strip()]
     if not roots or any(not root.is_absolute() for root in roots):
-        raise Invalid("ABLETONLIVEMCP_FILE_ROOTS must contain absolute folder paths")
+        raise Invalid(f"{variable} must contain absolute folder paths")
     return [r.resolve() for r in roots]
 
 
-def confined(path: str, suffixes=(".mid", ".midi")) -> Path:
-    """An absolute, resolved path inside a file root with a MIDI suffix (ValueError otherwise)."""
+def confined(path: str, suffixes=(".mid", ".midi"), variable="ABLETONLIVEMCP_FILE_ROOTS") -> Path:
+    """Resolve a file inside an explicit root for this capability."""
     p = Path(path)
     if not p.is_absolute():
         raise Invalid("'file' must be an absolute path")
     p = p.resolve()
     if p.suffix.lower() not in suffixes:
         raise Invalid(f"'file' must end with one of {list(suffixes)}")
-    if not any(p == r or r in p.parents for r in file_roots()):
-        raise Invalid(
-            f"'file' is outside the allowed roots ({os.pathsep.join(map(str, file_roots()))})"
-        )  # noqa: E501
+    if not any(r in p.parents for r in file_roots(variable)):
+        raise Invalid("'file' is outside the allowed roots")
     return p
 
 

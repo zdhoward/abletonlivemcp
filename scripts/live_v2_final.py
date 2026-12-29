@@ -29,7 +29,9 @@ recorded in the ledger (``run.own(label, kind)``; a step's ``"own": {"label", "k
 declaratively). The elicitation callback accepts a confirmation only when the step asked for
 ``accept`` AND every target in the confirmation message carries an ``expect_name`` that is
 ledger-owned; anything else (an unnamed target included) is declined, so the proof can never
-delete the owner's material. Destructive steps therefore always pass ``expect_name``.
+delete the owner's material. Destructive steps therefore always pass ``expect_name``. Two forms
+name no target: a clip revert lists the clips read from Live, which must all be ledger-owned, and
+the confirmation test changes nothing.
 
 Coverage: every tool the server registers must be named by at least one scenario; a gap fails the
 run (``--check`` verifies coverage and the manifest offline, without Live).
@@ -100,6 +102,8 @@ BUILD_KEYS = ("git", "dirty", "script_version", "script_build", "live_version", 
 SCRATCH_PREFIX = "ALMCP-FINAL"
 EXPECTS = re.compile(r"^(ok|refused|refused:[A-Za-z_]+|ok_or_unsupported)$")
 TEMPLATE = re.compile(r"\$\{([^}]+)\}")
+REVERT = "(live_revert_arrangement_clips)."  # ends the first line of a revert's question
+REVERT_LINE = re.compile(r"- arrangement clip ('[^']*') at beats \S+ on track \d+ \(\d+ notes\)")
 RETURN_PREFIX = re.compile(r"^[A-Z]{1,2}-")
 
 
@@ -171,6 +175,7 @@ class Run:
     saved: dict = field(default_factory=dict)
     ledger: dict = field(default_factory=dict)  # label -> {name, kind, scenario}
     confirm: str = "decline"
+    tool: str = ""  # the tool of the running step
     confirmations: list = field(default_factory=list)
     case_id: str = ""
     unsupported: set = field(default_factory=set)  # save names whose step was refused unsupported
@@ -208,12 +213,27 @@ class Run:
         except (KeyError, IndexError, TypeError, ValueError):
             raise Stop(f"saved value {key!r} not found") from None
 
+    async def settle(self, record: dict, timeout: float = 45.0) -> dict:
+        """Read a started operation until it is no longer pending. An ``unknown`` record is
+        returned, not raised: the hook must explain it or raise Abort."""
+        deadline = time.monotonic() + timeout
+        while record["state"] == "pending":
+            if time.monotonic() >= deadline:
+                raise Abort(f"{self.case_id}: operation still pending; stopping all writes")
+            await asyncio.sleep(0.5)
+            record = await self.h.tool("live_get_operation", {"operation": record["operation"]})
+        return record
+
     async def elicit(self, _ctx, params):
         """Deterministic confirmation: accept only what the step asked for, on owned names."""
         message = getattr(params, "message", "") or ""
         # server.confirmation_message prints one "expect_name=<repr>" per target: every target
         # must carry a ledger-owned name, so an unnamed or foreign target is never accepted.
         names = re.findall(r"expect_name=(None|'[^']*'|\"[^\"]*\")", message)
+        lines = message.split("\n")
+        if lines[0].endswith(REVERT):  # its targets are the "- " lines read from Live
+            found = [REVERT_LINE.fullmatch(line) for line in lines if line.startswith("- ")]
+            names = [m.group(1) if m else "None" for m in found]
         owned = self.owned_names()
 
         def is_owned(quoted: str) -> bool:
@@ -223,7 +243,7 @@ class Run:
             return name in owned or RETURN_PREFIX.sub("", name, count=1) in owned
 
         action = self.confirm
-        if action == "accept" and (
+        if action == "accept" and self.tool != "live_check_confirmation" and (
             not names or any(n == "None" or not is_owned(n) for n in names)
         ):
             action = "decline"
@@ -297,7 +317,7 @@ async def run_step(run: Run, chk: Checks, case: dict, n: int, step: dict) -> str
     label = f"{case['id']}#{n} {step['tool']}"
     if "own" in step:
         run.own(step["own"]["label"], step["own"].get("kind", "object"))
-    run.confirm = step.get("confirm", "decline")
+    run.tool, run.confirm = step["tool"], step.get("confirm", "decline")
     try:
         args = run.resolve(step.get("args", {}))
     except Stop:
@@ -396,7 +416,11 @@ async def run_all(cases: list[dict], args, state: dict) -> list[dict]:
     async def elicit(ctx, params):
         return await holder["run"].elicit(ctx, params)
 
-    params = server_params(toolsets="all")
+    # Audio analysis reads only the scratch folder here; no input device, so nothing is captured.
+    audio = {
+        "ABLETONLIVEMCP_AUDIO_ROOTS": tempfile.gettempdir(), "ABLETONLIVEMCP_AUDIO_INPUT": "",
+    }  # fmt: skip
+    params = server_params(toolsets="all", extra_env=audio)
     async with (
         stdio_client(params) as (r, w),
         ClientSession(r, w, elicitation_callback=elicit) as session,

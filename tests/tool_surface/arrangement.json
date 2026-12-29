@@ -6,7 +6,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;\nplaced after the track's last clip), or from_session (scene index on the same track;\ncopies notes and Session automation to the timeline). Overlaps refuse. Copies are kept;\ndirect arrangement envelope reads are unavailable. replace=True deletes only clips wholly\ninside the destination span (needs the local delete permission and your confirmation).\nTake lanes refuse on 12.2.",
+  "description": "New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;\nplaced after the track's last clip), or from_session (scene index on the same track;\ncopies notes and Session automation to the timeline). Overlaps refuse. Copies are kept;\ndirect arrangement envelope reads are unavailable. replace=True deletes only clips wholly\ninside the destination span (needs the local delete permission and your confirmation).\nTake lanes refuse on 12.2. reversible=True (MIDI only) returns rollback.receipt for\nlive_revert_arrangement_clips.",
   "inputSchema": {
    "$defs": {
     "NewArrangementClip": {
@@ -131,6 +131,10 @@
       "$ref": "#/$defs/NewArrangementClip"
      },
      "type": "array"
+    },
+    "reversible": {
+     "default": false,
+     "type": "boolean"
     }
    },
    "required": [
@@ -629,6 +633,117 @@
    "type": "object"
   },
   "title": "Get arrangement"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Delete exactly the clips one live_create_arrangement_clips(reversible=True) call made\n(its rollback.receipt). A human first sees every clip and confirms. If any of them was\nedited, moved, replaced or deleted since, or another Set is open, nothing is deleted. Other\nclips are never touched. Needs the local delete permission; receipts end with the Live\nsession.",
+  "inputSchema": {
+   "properties": {
+    "receipt": {
+     "maxLength": 64,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "receipt"
+   ],
+   "type": "object"
+  },
+  "name": "live_revert_arrangement_clips",
+  "outputSchema": {
+   "$defs": {
+    "ReceiptItem": {
+     "additionalProperties": true,
+     "properties": {
+      "error": {
+       "type": "string"
+      },
+      "index": {
+       "type": "integer"
+      },
+      "outcome": {
+       "enum": [
+        "applied",
+        "not_applied",
+        "unknown",
+        "not_attempted"
+       ],
+       "type": "string"
+      },
+      "result": {}
+     },
+     "required": [
+      "index",
+      "outcome"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "applied": {
+     "items": {},
+     "type": "array"
+    },
+    "error": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "items": {
+     "items": {
+      "$ref": "#/$defs/ReceiptItem"
+     },
+     "type": "array"
+    },
+    "status": {
+     "enum": [
+      "complete",
+      "partial"
+     ],
+     "type": "string"
+    },
+    "stopped_at": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "undo_steps": {
+     "type": "integer"
+    },
+    "unverified": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "status",
+    "items",
+    "stopped_at",
+    "error",
+    "applied"
+   ],
+   "type": "object"
+  },
+  "title": "Revert arrangement clips"
  },
  {
   "annotations": {

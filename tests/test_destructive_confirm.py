@@ -23,6 +23,30 @@ from abletonlivemcp.models_clips import CueEdit
 MODES = ["legacy", "auto"]
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("value", [True, False])
+def test_confirmation_probe(mode, value, monkeypatch):
+    def forbidden(*args):
+        pytest.fail("probe attempted a Live call")
+
+    monkeypatch.setattr(server, "_call", forbidden)
+    surface = MCPServer("probe")
+    surface.add_tool(server.tool("live_check_confirmation"), name="live_check_confirmation")
+    asked = []
+
+    async def go():
+        callback = _answer("accept", {"confirm": value}, asked)
+        async with Client(surface, mode=mode, elicitation_callback=callback) as client:
+            return await client.call_tool("live_check_confirmation", {})
+
+    result = asyncio.run(go())
+    assert asked[0].requested_schema["required"] == ["confirm"]
+    assert bool(result.is_error) != value
+    if not value:
+        assert "client accepted but did not return Apply=true" in _text(result)
+    assert server.confirmed_plan() is None
+
+
 class DeleteTarget(BatchTarget):
     track: TrackSel
 
@@ -293,8 +317,12 @@ def test_destructive_tool_may_not_declare_its_own_confirm():
         server._guard(live_bad, server.DESTRUCTIVE, True)
 
 
-def test_no_registered_tool_uses_the_destructive_preset_yet():
-    """Today's write tools are OVERWRITE/CREATE/CONTROL; DESTRUCTIVE waits for live_delete and
-    live_undo. When one arrives this list grows and the tool is confirmed automatically."""
+@pytest.mark.parametrize("content", [{}, {"confirm": "true"}, {"confirm": 1}])
+def test_missing_or_coerced_apply_is_invalid(content):
+    with pytest.raises(ValueError):
+        server.Confirmation.model_validate(content)
+
+
+def test_destructive_tools_are_explicitly_accounted_for():
     names = {n for n, s in server.SPECS.items() if s.annotations == server.DESTRUCTIVE}
-    assert names == {"live_delete"}
+    assert names == {"live_delete", "live_revert_arrangement_clips"}

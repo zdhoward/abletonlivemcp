@@ -1,0 +1,402 @@
+"""Meter domain: ``meter_range`` plays one bounded beat range and samples track meters on ticks.
+
+One step task (``operations.start_task``) seeks the stopped playhead to ``start``, observes it
+there, continues playback, and on every tick reads the playhead once and then every track's
+output meters, so all tracks of a sample share one beat. Nothing blocks Live. It then stops,
+puts the playhead and loop switch back and observes them.
+
+Playback starts with ``continue_playing`` (from the playhead). ``start_playing`` starts from
+Live's own start position: a seek to beat 100 once resumed near 417. Whatever Live does, the
+first playing beat must be the requested one and every later beat must follow from the elapsed
+time, otherwise the measurement is rejected and carries no values.
+
+Values are Live's own normalized meter positions (0.0..1.0), not dB, LUFS or true peak, sampled
+about ten times a second: a short transient between ticks can be missed.
+
+Endings: ``complete`` (task ``ready``); ``not_applied`` with ``rejected`` (task ``failed``: no
+measurement, nothing of ours left changed); ``cleanup_failed`` (task ``unknown``: ``restored``
+says what is not back). What the user does wins: a transport they stopped stays stopped where
+they left it, a playhead they moved stays there, and a recording they started is never stopped.
+"""
+
+import math
+
+from .core import Invalid, Refused, log_failure
+from .dom_arrangement import _send_playhead
+from .dom_common import WRITE, _index, _number, owner_node, require
+
+CAPABILITIES = {
+    "meter.range": ("unverified", "offline tests only; continue_playing after a seek unproven"),
+}
+
+MAX_TRACKS = 16  # Main included
+MAX_SECONDS = 30.0  # of playback at the current tempo
+MAX_POINTS = 64  # returned timeline points; more samples are merged, keeping each peak
+MIN_SAMPLES, MAX_MIN_SAMPLES = 5, 100
+TICK_SECONDS = 0.1  # Live's display tick
+EPS = 1e-3
+SEEK_WAIT = 2.0
+START_WAIT = 3.0  # Link start/stop sync may hold playback for a moment
+RESTORE_WAIT = 3.0
+JUMP_SLACK = 0.5  # seconds of playback a beat may be ahead of the elapsed time
+MAX_GAP = 1.0  # seconds of playback without a sample
+TASK_LIMIT = 60.0
+UNITS = "live_meter_normalized_0_to_1"
+RECORD_SWITCHES = ("record_mode", "session_record", "arrangement_overdub")
+
+
+def _recording(song):
+    return [name for name in RECORD_SWITCHES if getattr(song, name, False)]
+
+
+def _tracks(song, p):
+    """``[(selector, track)]`` with Main last; refuses duplicates and tracks without audio."""
+    sels = p.get("tracks") or []
+    if not isinstance(sels, list):
+        raise Invalid("'tracks' must be a list of track selectors")
+    sels = [s for s in sels if s != "master"] + ["master"]
+    if len(sels) > MAX_TRACKS:
+        raise Invalid(f"at most {MAX_TRACKS} tracks at once, Main included")
+    out = []
+    for sel in sels:
+        track = owner_node(song, sel)[1]
+        if any(track == t for _s, t in out):
+            raise Invalid(f"track {sel!r} is listed twice")
+        if not getattr(track, "has_audio_output", True):
+            raise Invalid(f"track {sel!r} has no audio output, so it has no audio meter")
+        out.append((sel, track))
+    return out
+
+
+def _level(track, side):
+    value = float(getattr(track, f"output_meter_{side}"))
+    if not math.isfinite(value):
+        raise ValueError("non-finite meter")
+    return value
+
+
+def _summary(tracks, samples, start, end):
+    """Per-track peaks, means and a merged timeline from ``[(beat, [(left, right), ...])]``."""
+    size = math.ceil(len(samples) / MAX_POINTS)
+    groups = [samples[i : i + size] for i in range(0, len(samples), size)]
+    beats = [s[0] for s in samples]
+    edges = [start, *beats, end]
+    rows = []
+    for n, (sel, _track) in enumerate(tracks):
+        peaks = [max(values[n]) for _b, values in samples]
+        top = max(peaks)
+        rows.append(
+            {
+                "track": sel,
+                "peak": top,
+                "peak_beat": beats[peaks.index(top)],
+                "mean": sum(peaks) / len(peaks),
+                "left": [max(v[n][0] for _b, v in g) for g in groups],
+                "right": [max(v[n][1] for _b, v in g) for g in groups],
+            }
+        )
+    return {
+        "units": UNITS,
+        "is_db": False,
+        "sample_count": len(samples),
+        "first_beat": beats[0],
+        "last_beat": beats[-1],
+        "largest_gap_beats": max(b - a for a, b in zip(edges, edges[1:])),  # noqa: B905
+        "samples_per_point": size,
+        "beats": [g[0][0] for g in groups],  # the first beat merged into each point
+        "tracks": rows,
+    }
+
+
+class _Run:
+    """The tick-driven state of one measurement (phases: seek, start, sample, restore)."""
+
+    def __init__(self, ctx, params, tracks, start, end, seconds, min_samples):
+        song = ctx.song
+        self.ctx, self.params, self.tracks = ctx, params, tracks
+        self.start, self.end, self.min_samples = start, end, min_samples
+        self.previous = float(song.current_song_time)
+        # A loop end inside the range would wrap playback; any other loop is left alone.
+        self.loop_was = bool(song.loop)
+        loop_end = float(song.loop_start) + float(song.loop_length)
+        self.unloop = self.loop_was and start < loop_end <= end + 1.0
+        self.loop_set = self.moved = self.started = False
+        self.keep_playhead = self.keep_transport = False
+        self.samples, self.last = [], None
+        self.play_limit = seconds * 1.25 + START_WAIT
+        self.out = None
+        self.enter("seek", SEEK_WAIT)
+
+    def enter(self, phase, wait):
+        self.phase, self.deadline = phase, self.ctx.operations.now() + wait
+
+    def late(self):
+        return self.ctx.operations.now() >= self.deadline
+
+    # ---- one tick ---------------------------------------------------------------------
+    def step(self):
+        if self.phase == "restore":
+            return self.settle()
+        try:
+            if getattr(self.ctx.song, "back_to_arranger", False):
+                return self.reject("arrangement_overridden", "Session overrides Arrangement")
+            return getattr(self, "tick_" + self.phase)()
+        except Refused as exc:  # the write policy changed since the call
+            return self.reject(f"refused:{exc.code}", exc.message)
+        except Exception as exc:  # noqa: BLE001 - reject and still restore over several ticks
+            log_failure("meter_range", exc)
+            return self.reject("read_failed", f"Live refused a step ({type(exc).__name__})")
+
+    def policy(self):
+        self.ctx.safety.check_policy("meter_range", self.params)
+
+    def intruded(self):
+        """A recording or loop change that is not ours: rejects, else None."""
+        song = self.ctx.song
+        active = _recording(song)
+        if active:
+            self.keep_transport = self.keep_playhead = True
+            return self.reject("recording_started", f"{active[0]} was turned on")
+        if bool(song.loop) != (self.loop_was and not self.loop_set):
+            return self.reject("loop_changed", "the loop switch was changed")
+        return None
+
+    def tick_seek(self):
+        song = self.ctx.song
+        if song.is_playing:
+            self.keep_transport = self.keep_playhead = True
+            return self.reject("transport_started", "playback was started by someone else")
+        if _recording(song):
+            return self.intruded()
+        if not self.moved:
+            self.policy()
+            if self.unloop:
+                self.loop_set = True
+                song.loop = False
+            self.moved = True
+            song.current_song_time = self.start
+            return None
+        at = float(song.current_song_time)
+        if abs(at - self.start) > EPS:
+            if self.late():
+                return self.reject("wrong_seek", f"the playhead is at {at:g}, not {self.start:g}")
+            return None
+        stop = self.intruded()
+        if self.phase != "seek":
+            return stop
+        self.policy()
+        self.started = True
+        song.continue_playing()
+        self.enter("start", START_WAIT)
+        self.last = (self.ctx.operations.now(), self.start, float(song.tempo))
+        return None
+
+    def tick_start(self):
+        song = self.ctx.song
+        at = float(song.current_song_time)
+        if self.follows(at) is not None:
+            return self.reject(
+                "wrong_start", f"playback started at beat {at:g}, not {self.start:g}"
+            )
+        self.intruded()
+        if self.phase != "start":
+            return None
+        if song.is_playing and at > self.start + EPS:
+            self.enter("sample", self.play_limit)
+            return self.tick_sample()
+        if self.late():
+            return self.reject("not_started", "Live did not start playing in time")
+        return None
+
+    def follows(self, at):
+        """None when ``at`` follows from the last beat and the elapsed time, else what is wrong."""
+        now, tempo = self.ctx.operations.now(), float(self.ctx.song.tempo)
+        then, beat, was = self.last
+        ahead = (now - then + JUMP_SLACK) * max(tempo, was) / 60.0
+        if not beat - EPS <= at <= beat + ahead:
+            return f"playback jumped from beat {beat:g} to {at:g}"
+        return None
+
+    def tick_sample(self):
+        song = self.ctx.song
+        at = float(song.current_song_time)
+        self.intruded()
+        if self.phase != "sample":
+            return None
+        if not song.is_playing:
+            self.keep_playhead = True
+            return self.reject("transport_stopped", f"playback was stopped near beat {at:g}")
+        wrong = self.follows(at)
+        if wrong is not None:
+            self.keep_playhead = True
+            return self.reject("position_jump", wrong)
+        self.last = (self.ctx.operations.now(), at, float(song.tempo))
+        if at >= self.end:
+            return self.finish()
+        if self.late():
+            return self.reject("timeout", f"playback only reached beat {at:g} in time")
+        values = [(_level(t, "left"), _level(t, "right")) for _s, t in self.tracks]
+        self.samples.append((at, values))
+        return None
+
+    def finish(self):
+        song = self.ctx.song
+        for sel, track in self.tracks:
+            if owner_node(song, sel)[1] != track:
+                return self.reject("tracks_changed", f"track {sel!r} is now another track")
+        count = len(self.samples)
+        if count < self.min_samples:
+            return self.reject("too_few_samples", f"{count} samples, {self.min_samples} needed")
+        data = _summary(self.tracks, self.samples, self.start, self.end)
+        gap, most = data["largest_gap_beats"], MAX_GAP * float(song.tempo) / 60.0
+        if gap > most:
+            return self.reject("incomplete_coverage", f"{gap:.2f} beats passed without a sample")
+        return self.close({"status": "complete", "measurement": data})
+
+    # ---- ending -----------------------------------------------------------------------
+    def reject(self, code, message):
+        return self.close(
+            {
+                "status": "not_applied",
+                "rejected": {"code": code, "message": message},
+                "sample_count": len(self.samples),
+            }
+        )
+
+    def close(self, out):
+        self.out = {"requested": {"start": self.start, "end": self.end}, **out}
+        self.stopped = False
+        self.errors = self.release()
+        self.restore_positions = (float(self.ctx.song.current_song_time),)
+        self.enter("restore", RESTORE_WAIT)
+        return None  # observed from the next tick on
+
+    def release(self):
+        """Stop playback this call started and turn the loop back on; the failed steps."""
+        song, errors = self.ctx.song, []
+        if _recording(song):
+            self.keep_transport = self.keep_playhead = True
+        try:
+            if self.started and not self.keep_transport and song.is_playing:
+                song.stop_playing()
+        except Exception as exc:  # noqa: BLE001 - the loop is still restored
+            errors.append({"step": "stop_playing", "error": type(exc).__name__})
+        try:
+            if self.loop_set and not song.loop:
+                song.loop = True
+        except Exception as exc:  # noqa: BLE001 - reported below
+            errors.append({"step": "loop", "error": type(exc).__name__})
+        return errors
+
+    def settle(self):
+        """One tick of the return: wait for the stop, then send the playhead back in steps."""
+        song = self.ctx.song
+        try:
+            playing = bool(song.is_playing)
+            if playing and self.stopped:  # started again by someone else after our stop
+                self.keep_transport = self.keep_playhead = True
+            self.stopped = self.stopped or not playing
+            waiting = self.started and not self.keep_transport and playing
+            if not waiting and self.moved and not self.keep_playhead:
+                at = float(song.current_song_time)
+                if all(abs(at - pos) > EPS for pos in self.restore_positions):
+                    self.keep_playhead = True
+                elif abs(at - self.previous) > EPS:
+                    waiting = True
+                    if not self.late():
+                        self.restore_positions = (at, min(self.previous, song.song_length))
+                        _send_playhead(song, self.previous)
+            if waiting and not self.late():
+                return None
+            return self.report()
+        except Exception as exc:  # noqa: BLE001 - keep trying until the restore deadline
+            log_failure("meter_range restore", exc)
+            if not self.late():
+                return None
+            self.errors.append({"step": "readback", "error": type(exc).__name__})
+            return {**self.out, "status": "cleanup_failed", "cleanup_errors": self.errors}
+
+    def report(self, observed=True):
+        song = self.ctx.song
+        at = float(song.current_song_time)
+        playhead = {"at": at, "was": self.previous}
+        if self.keep_playhead:
+            playhead["state"] = "left_to_user"
+        elif abs(at - self.previous) <= EPS or not self.moved:
+            playhead["state"] = "restored"
+        else:
+            playhead["state"] = "not_restored" if observed else "unobserved"
+        if self.keep_transport:
+            transport = "left_to_user"
+        else:
+            transport = "not_restored" if self.started and song.is_playing else "restored"
+        loop = "unchanged"
+        if self.loop_set:
+            loop = "restored" if song.loop else "not_restored"
+        out = {**self.out, "restored": {"transport": transport, "playhead": playhead, "loop": loop}}
+        if "not_restored" in (transport, playhead["state"], loop):
+            out["status"] = "cleanup_failed"
+        if self.errors:
+            out["cleanup_errors"] = self.errors
+        return out
+
+    def finalize(self):
+        """Stalled ticks past the task deadline, or a disconnect: everything back in one go."""
+        if self.out is None:
+            self.out = {"requested": {"start": self.start, "end": self.end}}
+        self.errors = self.release()
+        if self.moved and not self.keep_playhead:
+            _send_playhead(self.ctx.song, self.previous)
+        return self.report(observed=False)
+
+
+def meter_range(ctx, p, _t):
+    song = ctx.song
+    if getattr(song, "back_to_arranger", False):
+        raise Refused("arrangement_overridden", "Session overrides Arrangement")
+    state = require(ctx, "meter.range", ((song, "continue_playing"), (song, "current_song_time")))
+    start = float(_number(p["start"], "start", 0.0))
+    end = float(_number(p["end"], "end", 0.0))
+    if end <= start:
+        raise Invalid("'end' must be after 'start'")
+    least = _index(p.get("min_samples", MIN_SAMPLES), "min_samples", MAX_MIN_SAMPLES + 1)
+    if least < 2:
+        raise Invalid(f"'min_samples' must be 2..{MAX_MIN_SAMPLES}")
+    last = float(song.song_length)
+    if end > last + EPS:
+        raise Invalid(f"beat {end:g} is past the end of this song at beat {last:g}")
+    seconds = (end - start) * 60.0 / float(song.tempo)
+    if seconds > MAX_SECONDS:
+        raise Invalid(f"the range is {seconds:.1f} s at this tempo; at most {MAX_SECONDS:g} s")
+    if seconds < least * TICK_SECONDS:
+        raise Invalid(
+            f"the range is {seconds:.2f} s, too short for {least} samples at about "
+            f"{1 / TICK_SECONDS:g} a second"
+        )
+    tracks = _tracks(song, p)
+    for kind in ("record:", "meter_range", "cue_points"):
+        active = ctx.operations.blocking_task(kind)
+        if active is not None:
+            raise Refused("transport_busy", f"operation {active} is using the transport; poll it")
+    if _recording(song):
+        raise Refused("recording_active", f"{_recording(song)[0]} is on; playing would record")
+    if song.is_playing:
+        raise Refused("transport_playing", "Live is playing; stop the transport first")
+    run = _Run(ctx, dict(p), tracks, start, end, seconds, least)
+    task = ctx.operations.start_task(
+        "meter_range",
+        run.step,
+        timeout=SEEK_WAIT + START_WAIT + run.play_limit + RESTORE_WAIT + 2.0,
+        finalize=run.finalize,
+        limit=TASK_LIMIT,
+    )
+    return {
+        "operation": task,
+        "units": UNITS,
+        "tracks": [sel for sel, _t in tracks],
+        "seconds": seconds,
+        "unverified": ["meter.range"] if state == "unverified" else [],
+    }
+
+
+METHODS = {"meter_range": (meter_range, WRITE, ())}

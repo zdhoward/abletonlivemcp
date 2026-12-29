@@ -20,9 +20,11 @@ from ..server import (
     shape,
     unsupported,
 )
+from . import devices_visibility as vis
 
 PARAMS_CONCISE = ("index", "name", "value", "display", "min", "max", "is_quantized", "items")
 DEVICES_CONCISE = ("index", "name", "class_name", "type", "on", "rack", "drum_rack", "chains")
+DEVICES_CONCISE += ("only_device_on",)
 PAGE = 128
 MAX_PAGES = 32  # a names filter reads at most 4096 parameters
 MAX_NAMES = 64
@@ -67,6 +69,7 @@ def live_get_device_parameters(
         if names is not None:
             raise Invalid("'names' needs a path ending at a device")
         info = _call("device_list", loc(track, path))
+        vis.mark_listing(info["devices"])
         info["devices"] = shape(info["devices"], response_format, DEVICES_CONCISE)
         return _untrusted(info)
     if not 1 <= limit <= PAGE or offset < 0:
@@ -81,11 +84,32 @@ def live_get_device_parameters(
     else:
         device, rows = _param_page(track, path, offset, limit)
         more = len(rows) == limit
+        if offset == 0 and (not more or limit > 1):
+            _flag_only_device_on(device, rows)
         out = {
             "parameters": shape(rows, response_format, concise),
             "next_offset": offset + len(rows) if more else None,
         }
     return _untrusted({"device": device, **out} if device is not None else out)
+
+
+def _flag_only_device_on(device: dict | None, rows: list[dict]) -> None:
+    """``device.visibility`` when a plugin's whole parameter list is Device On: its other
+    controls are not absent, only invisible to Live."""
+    if device and device.get("class_name") in vis.PLUGIN_CLASSES and vis.only_device_on(rows):
+        device["visibility"] = vis.visibility(device["class_name"], 1, True)
+
+
+def all_params(track, path) -> tuple[dict | None, list[dict], bool]:
+    """Every parameter row (at most MAX_PAGES pages) and whether that was all of them."""
+    device, rows = _param_page(track, path, 0, PAGE)
+    size = len(rows)
+    for page in range(1, MAX_PAGES):
+        if size < PAGE:
+            break
+        _head, more = _param_page(track, path, page * PAGE, PAGE)
+        rows, size = rows + more, len(more)
+    return device, rows, size < PAGE
 
 
 def _named_params(track, path, names: list[str]) -> tuple[dict | None, list[dict], list[str]]:
@@ -94,7 +118,9 @@ def _named_params(track, path, names: list[str]) -> tuple[dict | None, list[dict
     device, found = None, []
     for page in range(MAX_PAGES):
         head, rows = _param_page(track, path, page * PAGE, PAGE)
-        device = head if page == 0 else device
+        if page == 0:
+            device = head
+            _flag_only_device_on(device, rows)
         found += [r for r in rows if str(r.get("name", "")).strip().casefold() in wanted]
         if len(rows) < PAGE:
             break

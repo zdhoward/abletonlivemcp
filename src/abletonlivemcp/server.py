@@ -101,6 +101,7 @@ TOOLSETS = (
     "view",
     "devices-advanced",
     "files",
+    "monitoring",
     "experimental",
 )
 TOOLSETS_ENV = "ABLETONLIVEMCP_TOOLSETS"
@@ -331,10 +332,10 @@ _INPUT_REQUIRED_VERSION = "2026-07-28"  # first revision that elicits through In
 
 
 class Confirmation(BaseModel):
-    """The form the human fills in: one box, unticked by default."""
+    """Require an explicit boolean from the client."""
 
     confirm: bool = Field(
-        False, title="Apply", description="Tick to apply exactly the listed change"
+        strict=True, title="Apply", description="Tick to apply exactly the listed change"
     )
 
 
@@ -548,6 +549,11 @@ def _confirmation_resolver(name: str, params: list[inspect.Parameter], plan_reso
 
     def ask(**kwargs):
         approval = kwargs.pop(_PLAN_PARAM)
+        if name == "live_check_confirmation":
+            return Elicit(
+                "Test only. Tick Apply to test this client. No Live changes or future approvals.",
+                Confirmation,
+            )
         if name in DELETING and not deletes(name, kwargs):
             return None
         if isinstance(approval, Approval):  # the text rendered once for the held plan
@@ -569,7 +575,8 @@ def _plan_resolver(name: str, params: list[inspect.Parameter]):
         if name in DELETING and not deletes(name, kwargs):
             return None  # this call deletes nothing: no question (the guard re-checks the args)
         # policy wins: never ask a human to approve a write that will refuse
-        _writable(name, kwargs)
+        if name != "live_check_confirmation":
+            _writable(name, kwargs)
         if _confirmation_unavailable(ctx):
             raise ToolFailure(
                 _explain(
@@ -597,9 +604,9 @@ def _check_confirmed(name: str, outcome) -> None:
         and outcome.data.confirm is True
     ):
         action = getattr(outcome, "action", "missing")
-        detail = "accepted without ticking Apply" if action == "accept" else action
+        detail = "client accepted but did not return Apply=true" if action == "accept" else action
         raise ToolFailure(
-            _explain(Refusal("not_confirmed", f"the human did not confirm {name} ({detail})"))
+            _explain(Refusal("not_confirmed", f"confirmation missing for {name} ({detail})"))
         )
 
 
@@ -621,7 +628,7 @@ def _guard(fn, annotations: ToolAnnotations, mutation: bool):
     the DESTRUCTIVE preset, the human confirmation. Registers nothing."""
     # DESTRUCTIVE tools are always confirmed; a tool in DELETING is confirmed for the calls
     # that delete (replace modes, cue delete), through the same form question.
-    always = annotations == DESTRUCTIVE
+    always = annotations == DESTRUCTIVE or fn.__name__ == "live_check_confirmation"
     confirm = always or fn.__name__ in DELETING
     sig = inspect.signature(fn, eval_str=True)
     if confirm and _RESERVED_PARAMS & set(sig.parameters):

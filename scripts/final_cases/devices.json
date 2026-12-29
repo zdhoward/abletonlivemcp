@@ -704,6 +704,24 @@
   ]
  },
  {
+  "id": "dev-chain-placement",
+  "phase": "assembly",
+  "needs": ["dev-drums"],
+  "tools": ["live_load_item", "live_get_operation", "live_get_device_parameters"],
+  "steps": [
+   {"tool": "live_get_device_parameters", "save": "placement_track",
+    "args": {"track": "${dev_drums.applied.0.track}"}},
+   {"tool": "live_get_device_parameters", "save": "placement_pad",
+    "args": {"track": "${dev_drums.applied.0.track}", "path": [0, "pad:36"]}},
+   {"tool": "live_get_device_parameters", "save": "placement_target",
+    "args": {"track": "${dev_drums.applied.0.track}", "path": [0, "pad:36", 0, 0]}},
+   {"tool": "live_load_item", "save": "chain_load", "expect": "ok_or_unsupported",
+    "args": {"track": "${dev_drums.applied.0.track}", "root": "audio_effects", "path": ["Utility"],
+             "target_path": [0, "pad:36", 0, 0], "append": true}}
+  ],
+  "hook": "monitoring.check_chain_placement"
+ },
+ {
   "id": "dev-convert",
   "phase": "assembly",
   "needs": [

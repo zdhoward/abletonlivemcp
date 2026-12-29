@@ -6,7 +6,8 @@
 
 Connect your AI assistant to Ableton Live with this MCP (Model Context Protocol)
 server. Explore your Set, edit MIDI, adjust devices and mixer settings, and build
-effect chains.
+effect chains. [Measure a section and compare audio locally](docs/usage.md#measure-and-compare-a-section)
+with the optional monitoring tools.
 
 Works with **Claude Code**, **Codex** and **OpenCode**.
 

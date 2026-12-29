@@ -108,3 +108,19 @@ Backup/
 
 # Deliberate test fixtures only; never place personal material here.
 !/tests/fixtures/**
+
+# Monitoring, reversible arrangement changes and their proof cases.
+!/src/abletonlivemcp/audio_analysis.py
+!/src/abletonlivemcp/tools/monitoring.py
+!/src/abletonlivemcp/tools/devices_visibility.py
+!/remote_script/AbletonLiveMCP/arrangement_rollback.py
+!/remote_script/AbletonLiveMCP/devices_placement.py
+!/remote_script/AbletonLiveMCP/dom_meter.py
+!/scripts/final_cases/monitoring.json
+!/scripts/final_cases/monitoring.py
+!/tests/test_device_reliability.py
+!/tests/test_meter_range.py
+!/tests/test_monitoring.py
+!/tests/test_routing_diagnostics.py
+!/tests/test_scoped_rollback.py
+!/tests/tool_surface/monitoring.json

@@ -361,14 +361,114 @@ def _items(p, key):
     return items
 
 
+# ---- track routing dependencies (diagnostics and the delete confirmation) -----------------
+
+DEPENDENT_LIMIT = 32  # dependents reported per track (the count is always complete)
+
+
+def peek(obj, attribute, default=None):
+    """An optional Live property: ``default`` when it is absent or raises."""
+    try:
+        return getattr(obj, attribute)
+    except Exception:  # noqa: BLE001 - a description never fails the whole reply
+        return default
+
+
+def routable_tracks(song):
+    """``[(TrackSel, track)]`` for every regular and return track."""
+    rows = list(enumerate(song.tracks))
+    return rows + [(f"return:{i}", t) for i, t in enumerate(song.return_tracks)]
+
+
+def route_category(route):
+    """Live's ``RoutingTypeCategory`` member name (``track``, ``invalid``, ...), else None."""
+    category = peek(route, "category")
+    return None if category is None else str(category).rsplit(".", 1)[-1].lower()
+
+
+def routed_positions(rows, route):
+    """Positions in ``rows`` that a RoutingType names. The attached object decides; without one
+    the display name does, so several positions mean the name alone cannot tell them apart."""
+    if route is None:
+        return []
+    attached = peek(route, "attached_object")
+    if attached is not None:
+        return [n for n, (_sel, t) in enumerate(rows) if _same(t, attached)]
+    label = peek(route, "display_name")
+    if not label or route_category(route) not in (None, "track"):
+        return []
+    return [
+        n
+        for n, (sel, t) in enumerate(rows)
+        if label == t.name or (isinstance(sel, int) and label == f"{sel + 1}-{t.name}")
+    ]
+
+
+def route_dependents(rows):
+    """For each of ``rows``, the other tracks routed from it (``via`` input, with the ``tap``) or
+    into it (``via`` output). An input is ``active`` when it receives signal now: monitoring In,
+    or an armed track."""
+    out = [[] for _ in rows]
+    for n, (sel, track) in enumerate(rows):
+        for via in ("input", "output"):
+            sources = routed_positions(rows, peek(track, f"{via}_routing_type"))
+            for source in sources:
+                if source == n:
+                    continue
+                dep = {"track": sel, "name": track.name, "via": via, "mute": peek(track, "mute")}
+                if via == "input":
+                    tap = peek(peek(track, "input_routing_channel"), "display_name")
+                    dep["tap"] = tap
+                    dep["pre_fx"] = "pre fx" in str(tap).lower().replace("-", " ")
+                    dep["active"] = peek(track, "current_monitoring_state") == 0 or bool(
+                        peek(track, "arm", False)
+                    )
+                if len(sources) > 1:
+                    dep["ambiguous"] = True
+                out[source].append(dep)
+    return out
+
+
+def _inside(track, group):
+    """Whether ``track`` is ``group`` or sits in it at any depth."""
+    for _ in range(LIST_LIMIT):
+        if track is None:
+            return False
+        if _same(track, group):
+            return True
+        track = peek(track, "group_track")
+    return False
+
+
+def _add_delete_dependencies(song, flagged):
+    """Add to each ``(row, track)`` the surviving tracks whose routing its deletion breaks.
+    A group takes its members with it; tracks deleted by the same request are left out."""
+    rows = routable_tracks(song)
+    dependents = route_dependents(rows)
+    going = [
+        [n for n, (_s, t) in enumerate(rows) if _inside(t, target)] for _row, target in flagged
+    ]
+    doomed = {rows[n][0] for members in going for n in members}
+    for (row, _target), members in zip(flagged, going):  # noqa: B905 - Python 3.8 safe
+        found = [
+            {"source": rows[n][0], **dep}
+            for n in members
+            for dep in dependents[n]
+            if dep["track"] not in doomed
+        ]
+        row["dependencies"] = found[:DEPENDENT_LIMIT]
+        row["dependency_count"] = len(found)
+
+
 _DESCRIBE = ("time", "start_time", "end_time", "length")  # what a confirmation can show
 
 
 def ref_issue(ctx, p):
     """References for a batch of index selectors (all or nothing). Each row also describes
     the object it binds (a cue's time, a clip's span and length) so a confirmation can show
-    exactly what that reference will act on."""
-    out = []
+    exactly what that reference will act on. A track or return selector with
+    ``"dependencies": true`` also lists the tracks whose routing its deletion breaks."""
+    out, flagged_tracks = [], []
     for item in _items(p, "targets"):
         nodes = reference_nodes(ctx.song, item)
         obj = nodes[-1][1]
@@ -386,7 +486,14 @@ def ref_issue(ctx, p):
                     value = None
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     row[attr] = value
+        if nodes[-1][0] in ("track", "return_track") and flag(item, "dependencies", "targets"):
+            flagged_tracks.append((row, obj))
         out.append(row)
+    if flagged_tracks:
+        try:
+            _add_delete_dependencies(ctx.song, flagged_tracks)
+        except Exception as exc:  # noqa: BLE001 - advisory: the host says it was not checked
+            log_failure("routing dependencies", exc)
     return {"generation": ctx.safety.generation, "refs": out}
 
 

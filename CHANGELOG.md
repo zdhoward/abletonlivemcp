@@ -6,6 +6,11 @@ minor version once the first public release is tagged.
 
 ## [Unreleased]
 
+- Added position-checked range metering, optional local audio comparison and a harmless
+  confirmation probe. MIDI arrangement additions can now be reverted by receipt.
+- Exposed track routing dependencies, plugin control visibility, preset readback and
+  unexpected device placement in rack loads.
+
 - `live_set_session` refuses a loop that would run past the end of the song before writing
   anything. Live rejects such a loop, which used to leave the tempo and loop start changed and
   the rest of the call undone. Moving a loop later now shortens it first.
