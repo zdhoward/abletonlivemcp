@@ -52,7 +52,8 @@ def live_get_tracks(
 @_create
 def live_create_tracks(tracks: NewTracks) -> dict:
     """Create midi/audio tracks at `index` (-1 = end) or return tracks (end), with optional
-    name and color. Not idempotent. Receipt per item with the new TrackSel."""
+    name and color. For a submix use a Group Track (inspect via live_get_tracks, group
+    in Live). This tool cannot group tracks. Not idempotent. Returns new TrackSels."""
     items = [t.model_dump(exclude_none=True) for t in tracks]
     return _untrusted(_call("create_tracks", {"tracks": items, "generation": _generation()}))
 

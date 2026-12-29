@@ -33,6 +33,20 @@ client session so the client refreshes its tool list. Unknown toolset names stop
 Live version. A tool's presence does not mean every action is supported. See
 [known limits](validation.md#known-limits).
 
+## Translate mixing terms
+
+Call `live_hello(term="mix bus")` for the native Live object and suggested checks.
+Read `docs://engineering` for the complete offline glossary. Neither lookup changes the Set.
+
+For example, to put all drums through one compressor, first inspect group membership,
+routing and diagnostics. Reuse the drum Group Track if it carries the intended tracks.
+If a new group is needed, select those tracks in Live and choose **Group Tracks**.
+The MCP can inspect groups and process them, but cannot create them. Refresh track
+indices and check for outputs bypassing the group before loading the compressor.
+
+Use a Return Track for a shared reverb send. For processing the final stereo output,
+inspect Main. Live's **Drum Buss** device is an effect, separate from the drum group.
+
 ## Measure and compare a section
 
 With playback stopped, call `live_meter_range(start=32, end=48, tracks=[2, 4])` using

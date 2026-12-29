@@ -146,9 +146,14 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
-  "description": "Handshake: protocol, Live version, build id, variant, generation, read_only and\ndev_probes (bridge config, re-read per call), dialogs and CPU,\ncapability_report (supported/unverified/disabled/unsupported per ability) and toolsets.\nscript: the Remote Script's version and build vs this host's; warning when they differ.\nCall first; current tempo/transport state is in live_get_session.",
+  "description": "Handshake: protocol, Live version, build id, variant, generation, read_only and\ndev_probes (bridge config, re-read per call), dialogs and CPU,\ncapability_report (supported/unverified/disabled/unsupported per ability) and toolsets.\nscript: the Remote Script's version and build vs this host's; warning when they differ.\nCall first. Optional term maps mixing vocabulary (e.g. mix bus) to Live functions.",
   "inputSchema": {
-   "properties": {},
+   "properties": {
+    "term": {
+     "maxLength": 100,
+     "type": "string"
+    }
+   },
    "type": "object"
   },
   "name": "live_hello",
@@ -229,6 +234,10 @@
      "type": "object"
     },
     "diagnostics": {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    "engineering": {
      "additionalProperties": true,
      "type": "object"
     },

@@ -6,7 +6,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Create midi/audio tracks at `index` (-1 = end) or return tracks (end), with optional\nname and color. Not idempotent. Receipt per item with the new TrackSel.",
+  "description": "Create midi/audio tracks at `index` (-1 = end) or return tracks (end), with optional\nname and color. For a submix use a Group Track (inspect via live_get_tracks, group\nin Live). This tool cannot group tracks. Not idempotent. Returns new TrackSels.",
   "inputSchema": {
    "$defs": {
     "NewTrack": {

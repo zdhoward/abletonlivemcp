@@ -77,6 +77,7 @@ class ScriptIdentity(TypedDict):
 
 @open_output
 class Hello(TypedDict):
+    engineering: NotRequired[Row]
     protocol: int
     script: ScriptIdentity
     warning: NotRequired[str]  # the running Remote Script is not this host's copy

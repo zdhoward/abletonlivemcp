@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from .. import server
+from .. import engineering, server
 from ..errors import Invalid
 from ..install import packaged_identity
 from ..models import TrackSel
@@ -25,13 +25,15 @@ from ..server import _call, _control, _generation, _overwrite, _read, _read_back
 
 
 @_read
-def live_hello() -> dict:
+def live_hello(term: Annotated[str, Field(max_length=100)] | None = None) -> dict:
     """Handshake: protocol, Live version, build id, variant, generation, read_only and
     dev_probes (bridge config, re-read per call), dialogs and CPU,
     capability_report (supported/unverified/disabled/unsupported per ability) and toolsets.
     script: the Remote Script's version and build vs this host's; warning when they differ.
-    Call first; current tempo/transport state is in live_get_session."""
+    Call first. Optional term maps mixing vocabulary (e.g. mix bus) to Live functions."""
     out = {**_call("hello"), "toolsets": server.toolsets()}
+    if term is not None:
+        out["engineering"] = engineering.lookup(term)
     out["script"] = script = compare_script(out.get("script"))
     if not script["match"]:
         out["warning"] = (

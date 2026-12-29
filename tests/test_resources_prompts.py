@@ -8,7 +8,8 @@ import re
 import sys
 from pathlib import Path
 
-from abletonlivemcp import knowledge, prompts, resources, server
+from abletonlivemcp import engineering, knowledge, prompts, resources, server
+from abletonlivemcp.tools import session
 
 PROMPT_NAMES = {
     "vocal_chain", "organize_session", "setup_scene", "mix_check", "explain_chain",
@@ -60,6 +61,42 @@ def test_vocal_presets_fallback_and_stages():
     assert "Stages:" in prompts._vocal_chain("no_such_preset")
 
 
+def test_engineering_guidance_on_startup_and_in_hello(monkeypatch):
+    assert engineering.SUBMIX in server.mcp.instructions
+    calls = []
+
+    def read(method):
+        calls.append(method)
+        return {}
+
+    monkeypatch.setattr(session, "_call", read)
+    reply = session.live_hello(term="Set up a MIX-BUS")
+    assert reply["engineering"]["target"] == "Group Track"
+    assert "group_bypass" in reply["engineering"]["guidance"]
+    assert "cannot group tracks" in reply["engineering"]["guidance"]
+    assert "engineering" not in session.live_hello()
+    assert calls == ["hello", "hello"]
+
+
+def test_engineering_aliases_are_unique_and_distinguish_audio_paths():
+    seen = set()
+    for aliases, target, _ in engineering.TERMS:
+        for alias in aliases.split("|"):
+            assert alias not in seen
+            seen.add(alias)
+            assert engineering.lookup(alias)["target"] == target
+    for term, target in (
+        ("drum bus", "Group Track"),
+        ("Drum Buss", "Audio effect in the target device chain"),
+        ("2-bus", "Main"),
+        ("reverb bus", "Return Track and mixer sends"),
+        ("low cut", "EQ Eight or Auto Filter high-pass"),
+        ("high cut", "EQ Eight or Auto Filter low-pass"),
+        ("unknown bus", None),
+    ):
+        assert engineering.lookup(term)["target"] == target
+
+
 def test_resources_listed():
     uris = {str(r.uri) for r in run(server.mcp.list_resources())}
     for uri in (
@@ -77,6 +114,7 @@ def test_static_docs_and_knowledge_read_offline():
         ("docs://safety", "read_only"),
         ("docs://conventions/units", "0-based"),
         ("docs://limits", "macro"),
+        ("docs://engineering", "Group Track"),
     ):
         text = "".join(c.content for c in run(server.mcp.read_resource(uri)))
         assert marker in text

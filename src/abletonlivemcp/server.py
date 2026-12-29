@@ -47,7 +47,7 @@ from mcp.types import ToolAnnotations
 from mcp_types.version import is_version_at_least
 from pydantic import BaseModel, Field, ValidationError
 
-from . import chain
+from . import chain, engineering
 from .bridge import BridgeClient, BridgeError
 from .chain import ChainError, Refusal
 from .config import ConfigError, load_config
@@ -56,7 +56,7 @@ from .models import ResponseFormat
 from .output_models import TOOL_OUTPUTS
 from .permissions import DELETING, allowed_permissions, deletes, required_permissions
 
-mcp = MCPServer("abletonlivemcp")
+mcp = MCPServer("abletonlivemcp", instructions=engineering.GUIDE)
 _bridge = BridgeClient()
 _plans = chain.PlanStore()
 _mutation_lock = threading.Lock()

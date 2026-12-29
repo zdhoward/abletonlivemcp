@@ -111,6 +111,7 @@ Backup/
 
 # Monitoring, reversible arrangement changes and their proof cases.
 !/src/abletonlivemcp/audio_analysis.py
+!/src/abletonlivemcp/engineering.py
 !/src/abletonlivemcp/tools/monitoring.py
 !/src/abletonlivemcp/tools/devices_visibility.py
 !/remote_script/AbletonLiveMCP/arrangement_rollback.py

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import knowledge
+from . import engineering, knowledge
 
 UNITS = """\
 # Units and conventions
@@ -150,6 +150,10 @@ def register(server) -> None:
     )
     def capabilities() -> str:
         return _call_tool(server, "live_hello")
+
+    @resource("docs://engineering", "Mixing terms", "Engineering terms in Live.", "text/markdown")
+    def engineering_terms():
+        return engineering.reference()
 
     @resource("docs://conventions/units", "Units", "Indexing, beats, dB, trust.", "text/markdown")
     def units() -> str:
