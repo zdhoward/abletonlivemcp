@@ -13,10 +13,10 @@ near-native control; it is not a fully autonomous production surface. Open an is
 python -m venv .venv
 # Windows PowerShell (on macOS/Linux use .venv/bin/python):
 .venv/Scripts/python.exe -m pip install -e ".[dev]"
-.venv/Scripts/python.exe -m ruff check .
-.venv/Scripts/python.exe scripts/check_docs.py
-.venv/Scripts/python.exe -m pytest -q
+.venv/Scripts/python.exe scripts/check_all.py
 ```
+
+`check_all.py` runs Ruff, the documentation check and the tests in parallel; run it before pushing.
 
 Python 3.10+. CI runs tests and Ruff on Python 3.10 through 3.14 on Linux and Windows.
 These offline checks do not qualify a Live installation on either OS. macOS is untested.

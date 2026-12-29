@@ -231,10 +231,40 @@ def _int(value, name, lo, hi):
     return value
 
 
+def _validate_loop(song, loop):
+    """Live refuses a loop that starts or ends past ``song_length`` ("Cannot set the Loop behind
+    the song length"), so refuse it here, before any write."""
+    if not isinstance(loop, dict) or not loop:
+        raise Invalid("'loop' must be an object {on?, start?, length?}")
+    out, start, length = [], loop.get("start"), loop.get("length")
+    if start is not None:
+        start = float(_number(start, "start", 0))
+        out.append(("loop.start", song, "loop_start", start))
+    if length is not None:
+        length = float(_number(length, "length", 0, exclusive=True))
+        out.append(("loop.length", song, "loop_length", length))
+    if out:
+        now, end = float(song.loop_start), float(song.song_length)
+        first = now if start is None else start
+        last = first + (length or 0.0)
+        if last > end + TOLERANCE:
+            raise Invalid(
+                f"the loop would reach beat {last:g}, but Live ends this song at beat {end:g} "
+                "and refuses a loop past it; use a shorter loop or add clips first"
+            )
+        if first > now:  # moving later: shorten first, so the old length never overshoots
+            out.reverse()
+    if loop.get("on") is not None:
+        out.append(("loop.on", song, "loop", _bool(loop, "on")))
+    return out
+
+
 def _validate_session(ctx, p):
     """Pass 1: every field checked before any write -> ``(label, obj, attribute, value)``."""
     song, out = ctx.song, []
     dom_song.refuse_read_only_extras(ctx, p)
+    if p.get("loop") is not None:  # first: tempo may change the song length checked here
+        out += _validate_loop(song, p["loop"])
     sig = p.get("signature")
     if sig is not None:
         if not isinstance(sig, list) or len(sig) != 2:
@@ -248,19 +278,6 @@ def _validate_session(ctx, p):
         out.append(("tempo", song, "tempo", float(_number(p["tempo"], "tempo", 20.0, 999.0))))
     if p.get("metronome") is not None:
         out.append(("metronome", song, "metronome", _bool(p, "metronome")))
-    loop = p.get("loop")
-    if loop is not None:
-        if not isinstance(loop, dict) or not loop:
-            raise Invalid("'loop' must be an object {on?, start?, length?}")
-        if loop.get("start") is not None:
-            out.append(
-                ("loop.start", song, "loop_start", float(_number(loop["start"], "start", 0)))
-            )
-        if loop.get("length") is not None:
-            length = float(_number(loop["length"], "length", 0, exclusive=True))
-            out.append(("loop.length", song, "loop_length", length))
-        if loop.get("on") is not None:
-            out.append(("loop.on", song, "loop", _bool(loop, "on")))
     punch = p.get("punch")
     if punch is not None:
         if not isinstance(punch, dict) or not punch:

@@ -10,6 +10,7 @@
 !/CHANGELOG.md
 !/SECURITY.md
 !/CONTRIBUTING.md
+!/AGENTS.md
 !/CODE_OF_CONDUCT.md
 !/examples/
 !/SKILL.md
@@ -41,6 +42,7 @@
 /scripts/*
 !/scripts/check_distribution.py
 !/scripts/check_docs.py
+!/scripts/check_all.py
 !/scripts/install-claude-code.ps1
 !/scripts/check_windows_installer.ps1
 !/scripts/proof_contract.py

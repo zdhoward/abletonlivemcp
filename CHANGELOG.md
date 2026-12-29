@@ -6,6 +6,11 @@ minor version once the first public release is tagged.
 
 ## [Unreleased]
 
+- `live_set_session` refuses a loop that would run past the end of the song before writing
+  anything. Live rejects such a loop, which used to leave the tempo and loop start changed and
+  the rest of the call undone. Moving a loop later now shortens it first.
+- `scripts/check_all.py` runs Ruff, the documentation check and the tests in parallel.
+
 ## [1.1.0] - 2026-11-12
 
 - Published on PyPI as `zx-ableton-live-mcp` (`abletonlivemcp` is refused there as too similar to

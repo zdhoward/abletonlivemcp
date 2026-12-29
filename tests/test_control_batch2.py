@@ -107,6 +107,7 @@ class Song:
         self.tempo, self.is_playing, self.current_song_time = 120.0, False, 0.0
         self.signature_numerator = self.signature_denominator = 4
         self.metronome, self.loop, self.loop_start, self.loop_length = False, False, 0.0, 16.0
+        self.song_length = 64.0
         self.punch_in = self.punch_out = False
         self.root_note, self.scale_name, self.scale_mode = 0, "Major", False
         self.groove_amount, self.swing_amount = 1.0, 0.0
@@ -287,6 +288,17 @@ def test_set_session_validates_all_before_writing(live):
     assert out["status"] == "complete" and out["mismatched"] == []
     assert song.loop and song.loop_length == 8 and song.punch_in and song.root_note == 9
     assert song.is_ableton_link_enabled and song.groove_pool.grooves[0].timing_amount == 50
+
+
+def test_set_session_loop_stays_inside_the_song(live):
+    song, _a, d, g = live
+    with pytest.raises(ValueError, match="beat 65.*song at beat 64"):
+        d("set_session", {"generation": g, "tempo": 130, "loop": {"start": 1, "length": 64}})
+    assert (song.tempo, song.loop_start, song.loop_length) == (120.0, 0.0, 16.0)
+    song.loop_length = 60.0  # moving later must shorten first, moving earlier must move first
+    for start, length, order in ((32, 32, ["length", "start"]), (0, 64, ["start", "length"])):
+        out = d("set_session", {"generation": g, "loop": {"start": start, "length": length}})
+        assert [r["field"] for r in out["applied"]] == [f"loop.{k}" for k in order]
 
 
 def test_set_session_refuses_count_in_and_tuning(live):
