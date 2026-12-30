@@ -4,8 +4,18 @@
 from __future__ import annotations
 
 from ..errors import Invalid
-from ..models import DELETE_ROUTES, DUPLICATE_ROUTES, ROUTE_LIMITS, ROUTE_ORDER, TrackSel
+from ..models import (
+    DELETE_ROUTES,
+    DUPLICATE_ROUTES,
+    ROUTE_LIMITS,
+    ROUTE_ORDER,
+    ExpectName,
+    Index,
+    TrackSel,
+)
 from ..models_control import (
+    GroupMembers,
+    GroupName,
     IncludeTracks,
     MixerEdits,
     NewTracks,
@@ -52,10 +62,33 @@ def live_get_tracks(
 @_create
 def live_create_tracks(tracks: NewTracks) -> dict:
     """Create midi/audio tracks at `index` (-1 = end) or return tracks (end), with optional
-    name and color. For a submix use a Group Track (inspect via live_get_tracks, group
-    in Live). This tool cannot group tracks. Not idempotent. Returns new TrackSels."""
+    name and color. For a new submix with new tracks use live_create_group.
+    Not idempotent. Returns new TrackSels."""
     items = [t.model_dump(exclude_none=True) for t in tracks]
     return _untrusted(_call("create_tracks", {"tracks": items, "generation": _generation()}))
+
+
+@_create
+def live_create_group(
+    seed_track: Index,
+    expect_name: ExpectName,
+    name: GroupName,
+    members: GroupMembers,
+    dry_run: bool = False,
+) -> dict:
+    """Create a Group Track holding new midi/audio tracks by duplicating a seed: a top-level
+    group, named exactly expect_name, whose only child is an empty track. Existing tracks
+    cannot be added. The copy keeps that empty child last (`placeholder`). New names must be
+    unused. dry_run checks and returns the plan only. Not idempotent, no rollback: on a partial
+    receipt read `created` and `problems`. Tracks from index `shifted.from` move down."""
+    (seed,) = issue_refs([{"kind": "track", "track": seed_track, "expect_name": expect_name}])
+    params = {
+        "seed": seed["ref"],
+        "expect_name": expect_name,
+        "name": name,
+        "members": [m.model_dump() for m in members],
+    }
+    return _untrusted(_call("preview_group" if dry_run else "create_group", params))
 
 
 def _refs(edits, method: str) -> dict:

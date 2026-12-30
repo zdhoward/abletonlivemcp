@@ -61,6 +61,7 @@ CATEGORIES = {
 FX = ("audio_effect", "plugin", "max_for_live", "user")
 SOURCES = ("instrument", "drums", "sound", "sample")  # need an empty MIDI container
 TARGET_CATEGORIES = {
+    "group": FX,
     "audio_track": FX,
     "midi_track": FX + SOURCES + ("midi_effect",),
     "return": FX,
@@ -70,6 +71,7 @@ TARGET_CATEGORIES = {
 }
 
 CAPABILITIES = {
+    "load.group": (UNVERIFIED, "Group Track audio effect placement needs Live verification"),
     "load.audio_track": (SUPPORTED, "audio effect loads observed since M1 (live_write_test)"),
     "load.midi_track": (UNVERIFIED, "P-14 unrun: instrument/drum loads onto a MIDI track"),
     "load.return": (UNVERIFIED, "P-14 unrun: loads onto a return track"),
@@ -368,7 +370,7 @@ def _classify(ref):
     kind, obj = ref.path[-1][0], ref.obj
     if kind == "track":
         if getattr(obj, "is_foldable", False):
-            raise Refused("unsupported_target", "a group track holds no devices")
+            return "group", obj, obj, None
         return ("midi_track" if obj.has_midi_input else "audio_track"), obj, obj, None
     if kind in ("return_track", "master"):
         return ("return" if kind == "return_track" else "master"), obj, obj, None

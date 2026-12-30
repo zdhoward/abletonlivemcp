@@ -28,6 +28,8 @@ from . import (  # noqa: F401 - imported for their registrations
     scenes,
     session,
     song,
+    synth,
     tracks,
     view,
+    workflows,
 )

@@ -6,7 +6,182 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Create midi/audio tracks at `index` (-1 = end) or return tracks (end), with optional\nname and color. For a submix use a Group Track (inspect via live_get_tracks, group\nin Live). This tool cannot group tracks. Not idempotent. Returns new TrackSels.",
+  "description": "Create a Group Track holding new midi/audio tracks by duplicating a seed: a top-level\ngroup, named exactly expect_name, whose only child is an empty track. Existing tracks\ncannot be added. The copy keeps that empty child last (`placeholder`). New names must be\nunused. dry_run checks and returns the plan only. Not idempotent, no rollback: on a partial\nreceipt read `created` and `problems`. Tracks from index `shifted.from` move down.",
+  "inputSchema": {
+   "$defs": {
+    "GroupMember": {
+     "additionalProperties": false,
+     "properties": {
+      "kind": {
+       "enum": [
+        "midi",
+        "audio"
+       ],
+       "type": "string"
+      },
+      "name": {
+       "maxLength": 256,
+       "minLength": 1,
+       "type": "string"
+      }
+     },
+     "required": [
+      "kind",
+      "name"
+     ],
+     "type": "object"
+    }
+   },
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "type": "boolean"
+    },
+    "expect_name": {
+     "maxLength": 256,
+     "type": "string"
+    },
+    "members": {
+     "items": {
+      "$ref": "#/$defs/GroupMember"
+     },
+     "maxItems": 16,
+     "minItems": 1,
+     "type": "array"
+    },
+    "name": {
+     "maxLength": 256,
+     "minLength": 1,
+     "type": "string"
+    },
+    "seed_track": {
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "seed_track",
+    "expect_name",
+    "name",
+    "members"
+   ],
+   "type": "object"
+  },
+  "name": "live_create_group",
+  "outputSchema": {
+   "$defs": {
+    "ReceiptItem": {
+     "additionalProperties": true,
+     "properties": {
+      "error": {
+       "type": "string"
+      },
+      "index": {
+       "type": "integer"
+      },
+      "outcome": {
+       "enum": [
+        "applied",
+        "not_applied",
+        "unknown",
+        "not_attempted"
+       ],
+       "type": "string"
+      },
+      "result": {}
+     },
+     "required": [
+      "index",
+      "outcome"
+     ],
+     "type": "object"
+    },
+    "WriteReceipt": {
+     "additionalProperties": true,
+     "properties": {
+      "applied": {
+       "items": {},
+       "type": "array"
+      },
+      "error": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "items": {
+       "items": {
+        "$ref": "#/$defs/ReceiptItem"
+       },
+       "type": "array"
+      },
+      "status": {
+       "enum": [
+        "complete",
+        "partial"
+       ],
+       "type": "string"
+      },
+      "stopped_at": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "undo_steps": {
+       "type": "integer"
+      },
+      "unverified": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "status",
+      "items",
+      "stopped_at",
+      "error",
+      "applied"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/WriteReceipt"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Create group"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Create midi/audio tracks at `index` (-1 = end) or return tracks (end), with optional\nname and color. For a new submix with new tracks use live_create_group.\nNot idempotent. Returns new TrackSels.",
   "inputSchema": {
    "$defs": {
     "NewTrack": {

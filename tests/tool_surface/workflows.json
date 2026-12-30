@@ -1,0 +1,164 @@
+[
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Turn an engineering term into a reviewed plan; never changes Live. Inserts (low cut, high\ncut, gain trim, glue compression) need `track` + `settings` and return a live_build_chain\nplan_id. Bus terms (mix bus, drum bus, submix) take `members`, a group `track` or a\ngroup `name`, and report the group to reuse or how to group. Follow `next`.",
+  "inputSchema": {
+   "$defs": {
+    "MixSettings": {
+     "additionalProperties": false,
+     "properties": {
+      "attack_ms": {
+       "description": "Glue: 0.01, 0.1, 0.3, 1, 3, 10, 30",
+       "type": "number"
+      },
+      "frequency_hz": {
+       "maximum": 20000,
+       "minimum": 20,
+       "type": "number"
+      },
+      "gain_db": {
+       "maximum": 35,
+       "minimum": -35,
+       "type": "number"
+      },
+      "makeup_db": {
+       "maximum": 20,
+       "minimum": 0,
+       "type": "number"
+      },
+      "ratio": {
+       "description": "Glue: 2, 4 or 10",
+       "type": "number"
+      },
+      "release_s": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "description": "Glue: 0.1, 0.2, 0.4, 0.6, 0.8, 1.2 or 'auto'"
+      },
+      "threshold_db": {
+       "maximum": 0,
+       "minimum": -40,
+       "type": "number"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "properties": {
+    "append": {
+     "default": false,
+     "type": "boolean"
+    },
+    "expect_name": {
+     "maxLength": 256,
+     "type": "string"
+    },
+    "members": {
+     "items": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "maxItems": 64,
+     "minItems": 1,
+     "type": "array"
+    },
+    "name": {
+     "maxLength": 256,
+     "type": "string"
+    },
+    "settings": {
+     "$ref": "#/$defs/MixSettings"
+    },
+    "task": {
+     "maxLength": 80,
+     "minLength": 1,
+     "type": "string"
+    },
+    "track": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
+       "type": "string"
+      }
+     ],
+     "description": "Track index, \"return:N\" or \"master\""
+    }
+   },
+   "required": [
+    "task"
+   ],
+   "type": "object"
+  },
+  "name": "live_plan_mix",
+  "outputSchema": {
+   "$defs": {
+    "MixWorkflow": {
+     "additionalProperties": true,
+     "properties": {
+      "generation": {
+       "type": "integer"
+      },
+      "next": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "status": {
+       "type": "string"
+      },
+      "task": {
+       "type": "string"
+      },
+      "warnings": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "task",
+      "generation",
+      "status",
+      "warnings",
+      "next"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/MixWorkflow"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Plan mix"
+ }
+]

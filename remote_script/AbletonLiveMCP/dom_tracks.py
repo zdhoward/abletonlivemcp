@@ -14,7 +14,7 @@ duplicates worked). P-17 routing is unrun: routing writes are ``unverified`` and
 import math
 import re
 
-from .core import Invalid
+from .core import Invalid, Refused, log_failure
 from .dom_common import (
     BATCH_LIMIT,
     DEPENDENT_LIMIT,
@@ -28,6 +28,7 @@ from .dom_common import (
     for_deletion,
     owner_node,
     position_of,
+    read_after,
     require,
     routable_tracks,
     route_category,
@@ -49,6 +50,7 @@ CAPABILITIES = {
     "mixer.master": ("supported", "P-06: master crossfader/cue_volume ranges read"),
     "track.delete": ("unverified", "P-05: delete works; undo did not restore the fixture"),
     "track.duplicate": ("unverified", "P-05: shape known; final proof decides"),
+    "track.group_from_seed": ("unverified", "group membership of new tracks unproven"),
 }
 
 INCLUDES = ("mixer", "devices", "slots", "routing", "meters", "groups", "diagnostics")
@@ -493,6 +495,279 @@ def create_tracks(ctx, p, _t):
     return run_writes(prepared, write)
 
 
+# ---- create_group (from an empty seed group) --------------------------------------------------
+#
+# Live has no API to group tracks. Duplicating a group that holds one empty track gives a new
+# group, and a track created at that empty track's index joins the group. The empty track stays
+# last as the placeholder. Nothing is moved, deleted or undone.
+
+GROUP_MEMBER_LIMIT = 16  # with the duplicate, about 4 s of the bridge's 10 s request budget
+
+
+def _group_name(value, label):
+    name = _name(value, label)
+    if not name or name != name.strip():
+        raise Invalid(f"{label}: 'name' must not be empty or start or end with a space")
+    return name
+
+
+def _seed_refusal(what, problem):
+    return Refused("unsuitable_seed", f"{what} {problem}")
+
+
+def _carried_over(track):
+    """Content, devices or mixer state a duplicate would silently carry over, or None."""
+    try:
+        devices = len(track.devices)
+        clips = any(s.has_clip for s in track.clip_slots)
+        if not track.is_foldable:  # Live raises on a group's arrangement_clips
+            lanes = list(_get(track, "take_lanes", ()) or ())
+            clips = clips or any(len(t.arrangement_clips) for t in [track, *lanes])
+        mixer = track.mixer_device
+        sends = list(mixer.sends)
+        send_up = any(s.value > s.min for s in sends)
+        muted = bool(track.mute or track.solo)
+    except Exception as exc:  # noqa: BLE001 - unreadable is not empty
+        log_failure("group seed", exc)
+        return "could not be read, so it cannot be shown to be empty"
+    no_side = CROSSFADE["none"]
+    params = [_get(mixer, key) for key in ("volume", "panning", "track_activator")]
+    found = (
+        (devices, "has devices"),
+        (clips, "has clips"),
+        (send_up, "has a send turned up"),
+        (muted, "is muted or soloed"),
+        (_get(track, "can_be_armed") and _get(track, "arm"), "is armed"),
+        (_get(mixer, "crossfade_assign", no_side) != no_side, "is assigned to the crossfader"),
+        (any(_get(p, "automation_state", 0) for p in [*params, *sends]), "has mixer automation"),
+    )
+    return next((text for hit, text in found if hit), None)
+
+
+def _seed_placeholder(song, seed):
+    """The seed's single empty child, once the seed is safe to duplicate."""
+    if not _get(seed, "is_foldable"):
+        raise _seed_refusal("the seed", "is not a group track")
+    if _get(seed, "group_track") is not None:
+        raise _seed_refusal("the seed", "is nested in another group")
+    children = [t for t in song.tracks if _same(_get(t, "group_track"), seed)]
+    if len(children) != 1:
+        raise _seed_refusal("the seed", f"must hold exactly one track, not {len(children)}")
+    child = children[0]
+    if _get(child, "is_foldable"):
+        raise _seed_refusal("the seed's child", "is itself a group")
+    if position_of(song.tracks, child) != position_of(song.tracks, seed) + 1:
+        raise _seed_refusal("the seed's child", "is not directly below it")
+    for track, what in ((seed, "the seed"), (child, "the seed's child")):
+        problem = _carried_over(track)
+        if problem:
+            raise _seed_refusal(what, problem)
+    routes = _Diagnostics(song)
+    if routes._output(seed)[0] != "main":
+        raise _seed_refusal("the seed", "does not output to Main")
+    if routes._output(child)[0] != "group":
+        raise _seed_refusal("the seed's child", "does not output to its group")
+    source = _get(child, "input_routing_type")
+    if routed_positions(routes.rows, source) or route_category(source) == "track":
+        raise _seed_refusal("the seed's child", "takes its input from another track")
+    if _get(child, "current_monitoring_state") == MONITORING["in"]:
+        raise _seed_refusal("the seed's child", "has monitoring set to In")
+    return child
+
+
+def _group_plan(song, p, seed):
+    """Every check, before any write -> ``(placeholder, name, [(kind, name)])``."""
+    expected = p.get("expect_name")
+    if not isinstance(expected, str):
+        raise Invalid("'expect_name' (the seed's exact name) is required")
+    if seed.name != expected:
+        raise Refused(
+            "name_mismatch", f"expected seed {expected!r} but the track is named {seed.name!r}"
+        )
+    name = _group_name(p.get("name"), "group")
+    items = _items(p, "members")
+    if len(items) > GROUP_MEMBER_LIMIT:
+        raise Invalid(f"'members' takes at most {GROUP_MEMBER_LIMIT} tracks")
+    members = []
+    for n, item in enumerate(items):
+        if item.get("kind") not in ("midi", "audio"):
+            raise Invalid(f"members[{n}]: 'kind' must be 'midi' or 'audio'")
+        members.append((item["kind"], _group_name(item.get("name"), f"members[{n}]")))
+    existing = [t.name for t in [*song.tracks, *song.return_tracks, song.master_track]]
+    if existing.count(seed.name) > 1:
+        raise Refused("ambiguous_name", f"several tracks are named {seed.name!r}")
+    taken = {n.strip().casefold() for n in existing}
+    for wanted in [name, *(m[1] for m in members)]:
+        if wanted.casefold() in taken:
+            raise Refused(
+                "ambiguous_name",
+                f"{wanted!r} is already a track name or is given twice (case is ignored)",
+            )
+        taken.add(wanted.casefold())
+    return _seed_placeholder(song, seed), name, members
+
+
+def _track_brief(song, track):
+    return {
+        "track": position_of(song.tracks, track),
+        "name": track.name,
+        "kind": _kind(song, track),
+    }
+
+
+def _seed_row(song, seed, placeholder):
+    """The seed, with the mixer values the new group and placeholder inherit from it."""
+
+    def row(track):
+        mixer = track.mixer_device
+        values = {"volume": _param_row(mixer.volume), "pan": _get(mixer.panning, "value")}
+        return {**_track_brief(song, track), "mixer": values}
+
+    return {**row(seed), "placeholder": row(placeholder)}
+
+
+def preview_group(ctx, p):
+    """The dry run of ``create_group``: the same checks, then the expected layout."""
+    song = ctx.song
+    seed = ctx.safety.resolve("track", p.get("seed"), song).obj
+    require(ctx, "track.group_from_seed", ((song, "duplicate_track"),))
+    placeholder, name, members = _group_plan(song, p, seed)
+    at = position_of(song.tracks, placeholder) + 1
+    last = at + 1 + len(members)
+    return {
+        "status": "complete",
+        "applied": [],
+        "items": [],
+        "stopped_at": None,
+        "error": None,
+        "dry_run": True,
+        "generation": ctx.safety.generation,
+        "seed": _seed_row(song, seed, placeholder),
+        "plan": {
+            "group": {"track": at, "name": name},
+            "members": [
+                {"track": at + 1 + n, "name": member, "kind": kind}
+                for n, (kind, member) in enumerate(members)
+            ],
+            "placeholder": {"track": last, "kind": _kind(song, placeholder)},
+            "shifted": {"from": at, "by": len(members) + 2},
+        },
+        "unverified": ["track.group_from_seed"],
+    }
+
+
+def _group_report(ctx, before, made, seed, wanted):
+    """What exists now, read from Live: every track this call added, by identity, and what
+    differs from the request. ``wanted`` is ``[(kind, name)]`` for the members."""
+    song = ctx.song
+    now = list(song.tracks)
+    group, placeholder, members = made["group"], made["placeholder"], made["members"]
+    routes = _Diagnostics(song)
+    created, problems = [], []
+    for track in now:
+        if any(_same(track, b) for b in before):
+            continue
+        row = _track_brief(song, track)
+        if _same(track, group):
+            row["role"] = "group"
+        elif _same(track, placeholder):
+            row["role"] = "placeholder"
+        elif any(_same(track, m) for m in members):
+            row["role"] = "member"
+        else:
+            row["role"] = "unidentified"
+            problems.append(f"track {row['track']} was added but could not be identified")
+        row["output"] = routes._output(track)[0]
+        expected = "main"
+        if row["role"] != "group":
+            expected = "group"
+            row["in_group"] = group is not None and _same(_get(track, "group_track"), group)
+            if not row["in_group"]:
+                problems.append(f"track {row['track']} is not in the new group")
+        if row["output"] != expected:
+            problems.append(f"track {row['track']} outputs to {row['output']}, not {expected}")
+        created.append(row)
+    if group is not None and group.name != made["name"]:
+        problems.append("the new group does not have the requested name")
+    for member, (kind, name) in zip(members, wanted):  # noqa: B905 - a partial run made fewer
+        if member.name != name or _kind(song, member) != kind:
+            problems.append(f"member {name!r} does not have the requested name and kind")
+    if sum(1 for t in now if _same(_get(t, "group_track"), seed)) != 1:
+        problems.append("the seed no longer holds exactly one track")
+
+    def role(which):
+        return next((r for r in created if r["role"] == which), None)
+
+    return {
+        "track_count": len(now),
+        "created": created,
+        "group": role("group"),
+        "members": [r for r in created if r["role"] == "member"],
+        "placeholder": role("placeholder"),
+        # tracks that were at or after ``from`` before the call moved down by ``by``
+        "shifted": {"from": created[0]["track"], "by": len(created)} if created else None,
+        "problems": problems,
+    }
+
+
+def create_group(ctx, p, t):
+    song, seed = ctx.song, t["seed"].obj
+    require(ctx, "track.group_from_seed", ((song, "duplicate_track"),))
+    source, name, wanted = _group_plan(song, p, seed)
+    seed_row = _seed_row(song, seed, source)
+    before = list(song.tracks)
+    made = {"group": None, "placeholder": None, "members": [], "name": name}
+
+    def duplicate():
+        song.duplicate_track(position_of(song.tracks, seed))
+        new = [x for x in song.tracks if not any(_same(x, b) for b in before)]
+        groups = [x for x in new if _get(x, "is_foldable")]
+        if len(new) != 2 or len(groups) != 1:
+            raise Invalid(f"the duplicate added {len(new)} tracks, not one group and one child")
+        group = groups[0]
+        child = new[1] if _same(new[0], group) else new[0]
+        made["group"], made["placeholder"] = group, child
+        if _get(group, "group_track") is not None:
+            raise Invalid("the duplicated group is nested in another group")
+        if not _same(_get(child, "group_track"), group):
+            raise Invalid("the duplicated child is not in the duplicated group")
+        for track, what in ((group, "the duplicated group"), (child, "the duplicated child")):
+            problem = _carried_over(track)
+            if problem:
+                raise Invalid(f"{what} {problem}")
+        group.name = name
+        return {"step": "group", **_track_brief(song, group)}
+
+    def create(kind, member_name):
+        placeholder = made["placeholder"]
+        at, count = position_of(song.tracks, placeholder), len(song.tracks)
+        (song.create_midi_track if kind == "midi" else song.create_audio_track)(at)
+        if len(song.tracks) != count + 1 or not _same(song.tracks[at + 1], placeholder):
+            raise Invalid("the new track did not land directly above the placeholder")
+        track = song.tracks[at]
+        made["members"].append(track)
+        track.name = member_name
+        if not _same(_get(track, "group_track"), made["group"]):
+            raise Invalid(f"track {at} was created outside the new group")
+        return {"step": "member", **_track_brief(song, track)}
+
+    steps = [duplicate, *(lambda m=m: create(*m) for m in wanted)]
+    receipt = run_writes(steps, lambda step: step())
+    report = read_after(lambda: _group_report(ctx, before, made, seed, wanted), "group report")
+    receipt.update(report)
+    unproven = next((k for k in ("readback_error", "problems") if report.get(k)), None)
+    if receipt["status"] == "complete" and unproven:
+        receipt["status"] = "partial"
+        receipt["error"] = f"every step ran, but the result is not as requested; see {unproven!r}"
+    receipt.update(
+        dry_run=False,
+        generation=ctx.safety.generation,
+        seed=seed_row,
+        unverified=["track.group_from_seed"],
+    )
+    return receipt
+
+
 # ---- set_tracks -----------------------------------------------------------------------------
 
 
@@ -749,6 +1024,8 @@ METHODS = {
     "get_tracks": (get_tracks, READ, None),
     "create_track": (create_track, WRITE, ()),
     "create_tracks": (create_tracks, WRITE, ()),
+    "preview_group": (preview_group, READ, None),
+    "create_group": (create_group, WRITE, (("seed", "track"),)),
     "set_track_name": (set_track_name, WRITE, (("track", "track"),)),
     "set_track_color": (set_track_color, WRITE, (("track", "track"),)),
     "set_tracks": (set_tracks, WRITE, TARGETS),

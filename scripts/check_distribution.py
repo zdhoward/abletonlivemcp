@@ -87,7 +87,8 @@ def check_archives(directory: Path) -> Path:
             check_shipped(name, "wheel")
             if not (
                 (path.parts[0] == "abletonlivemcp" and
-                 (path.suffix == ".py" or name == "abletonlivemcp/NOTICE"))
+                 (path.suffix == ".py" or
+                  name in {"abletonlivemcp/NOTICE", "abletonlivemcp/tap.js"}))
                 or path.parts[0].endswith(".dist-info")
             ):
                 raise ValueError(f"Unexpected wheel payload: {name}")
@@ -110,6 +111,7 @@ def check_archives(directory: Path) -> Path:
                 ".gitignore", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "PKG-INFO"
             }
             allowed |= name.startswith("src/abletonlivemcp/") and relative.suffix == ".py"
+            allowed |= name == "src/abletonlivemcp/tap.js"
             allowed |= (
                 name.startswith("remote_script/AbletonLiveMCP/") and relative.suffix == ".py"
             )
@@ -127,7 +129,9 @@ def check_archives(directory: Path) -> Path:
         "abletonlivemcp/_remote_script/" + name.removeprefix("remote_script/")
         for name in source_files if name.startswith("remote_script/")
     }
-    wheel_runtime = {name for name in wheel_files if name.endswith(".py")}
+    if "abletonlivemcp/tap.js" not in wheel_files:
+        raise ValueError("Missing Max for Live tap script")
+    wheel_runtime = {name for name in wheel_files if name.endswith((".py", ".js"))}
     if source_runtime != wheel_runtime:
         raise ValueError(
             f"Runtime archive mismatch: missing={sorted(source_runtime - wheel_runtime)}, "

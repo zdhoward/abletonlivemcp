@@ -52,6 +52,7 @@ class _LeanTarget(BatchTarget):
 
 
 Name = Annotated[str, Field(max_length=256)]
+GroupName = Annotated[str, Field(min_length=1, max_length=256)]
 Color = Annotated[int, Field(ge=0, le=69)]
 Bpm = Annotated[float, Field(ge=20, le=999)]
 Signature = Annotated[list[Annotated[int, Field(ge=1, le=99)]], Field(min_length=2, max_length=2)]
@@ -143,6 +144,11 @@ class NewTrack(_Lean):
     index: Annotated[int, Field(ge=-1)] = -1
     name: Name | None = None
     color_index: Color | None = None
+
+
+class GroupMember(_Lean):
+    kind: Literal["midi", "audio"]
+    name: GroupName
 
 
 class Routing(_Lean):
@@ -258,6 +264,7 @@ class ViewTarget(_Lean):
 # ---- batch parameter types (1..64 items) ----------------------------------------------------
 
 NewTracks = Annotated[list[NewTrack], Field(min_length=1, max_length=32)]  # ROUTE_LIMITS
+GroupMembers = Annotated[list[GroupMember], Field(min_length=1, max_length=16)]
 TrackEdits = _batch(TrackEdit)
 MixerEdits = _batch(MixerEdit)
 NewScenes = _batch(NewScene)

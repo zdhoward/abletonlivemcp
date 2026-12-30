@@ -5,14 +5,14 @@ import re
 SUBMIX = (
     "For a mix bus or submix combining several tracks, prefer a native Group Track. "
     "Inspect live_get_tracks(include=['groups','routing','diagnostics']) first. "
-    "Reuse a matching group and check for group_bypass. This MCP cannot group tracks. "
-    "If needed, select the tracks in Live and use Group Tracks, then refresh indices. "
+    "Reuse a matching group and check for group_bypass. When listed, live_create_group makes "
+    "a new group of new tracks from an empty seed group. It cannot group existing tracks: "
+    "select those in Live and use Group Tracks. Refresh indices after grouping. "
     "Never substitute an audio track or change routing without agreement."
 )
 
 GUIDE = (
-    SUBMIX
-    + " For shared parallel effects use sends and a Return Track. For the final stereo "
+    SUBMIX + " For shared parallel effects use sends and a Return Track. For the final stereo "
     "output use Main (selector 'master'). See docs://engineering or live_hello(term=...)."
 )
 
@@ -44,7 +44,7 @@ TERMS = (
         "Check latency, polarity and dry gain before combining paths.",
     ),
     (
-        "insert|insert effect|bus compression|glue compression|drum buss",
+        "insert|insert effect|bus compression|glue compression|glue compressor|drum buss",
         "Audio effect in the target device chain",
         "Verify the track or group and rack path with live_get_device_parameters. "
         "Use live_load_item for an insert and check live_get_operation for placement. "
@@ -67,7 +67,7 @@ TERMS = (
         "Attenuate highs. Check filter type, slope and cutoff with live_get_device_parameters.",
     ),
     (
-        "trim|gain staging|input gain|pre fader gain",
+        "trim|gain trim|gain staging|input gain|pre fader gain",
         "Clip gain or Utility before the relevant processor",
         "Check the gain point. For input trim, inspect the clip or upstream Utility. "
         "The track fader controls the level after the device chain.",
@@ -81,18 +81,39 @@ TERMS = (
 )
 
 
+# First alias of a TERMS entry -> live_plan_mix task for the whole entry. The insert entry mixes
+# several effects, so only its glue names have a plan.
+_WORKFLOWS = {
+    "mix bus": "bus",
+    "low cut": "low_cut",
+    "high cut": "high_cut",
+    "trim": "gain_trim",
+}
+_GLUE = ("bus compression", "glue compression", "glue compressor")
+
+
 def _key(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text.casefold()))
 
 
+def _find(term: str) -> tuple[str, tuple[str, str, str] | None]:
+    key = re.sub(r"^(?:(?:make|create|set up|setup|add) )?(?:a |an |the )?", "", _key(term))
+    return key, next((entry for entry in TERMS if key in entry[0].split("|")), None)
+
+
+def workflow(term: str) -> str | None:
+    """The live_plan_mix task for a term, or None when it has no executable plan."""
+    key, entry = _find(term)
+    if entry is None:
+        return None
+    return "glue_compression" if key in _GLUE else _WORKFLOWS.get(entry[0].split("|")[0])
+
+
 def lookup(term: str) -> dict:
     """Exact aliases only. An unknown request must never suggest an unrelated edit."""
-    key = re.sub(
-        r"^(?:(?:make|create|set up|setup|add) )?(?:a |an |the )?", "", _key(term)
-    )
-    for aliases, target, guidance in TERMS:
-        if key in aliases.split("|"):
-            return {"target": target, "guidance": guidance}
+    _, entry = _find(term)
+    if entry is not None:
+        return {"target": entry[1], "guidance": entry[2]}
     return {"target": None, "available": [a.split("|")[0] for a, _, _ in TERMS]}
 
 

@@ -146,8 +146,8 @@ def test_tool_counts_stay_within_the_caps():
     assert len(core) <= proof_contract.CORE_LIMIT, sorted(s.name for s in core)
     assert len(server.SPECS) <= proof_contract.ALL_LIMIT
     final = proof_contract.final_tools()
-    assert sum(1 for m in final.values() if server.toolset_of(m) == "core") == 31
-    assert len(final) == 61
+    assert sum(1 for m in final.values() if server.toolset_of(m) == "core") == 32
+    assert len(final) == 66
 
 
 def test_registered_tools_use_final_or_legacy_names_in_their_planned_module():

@@ -6,11 +6,15 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
-  "description": "Measure a WAV/FLAC in AUDIO_ROOTS or the operator-selected AUDIO_INPUT loopback now.\nSupply a previous snapshot for equal-duration loudness-matched band deltas. No audio saved.\nExternal routing and matching musical positions must be verified separately.",
+  "description": "Measure a WAV/FLAC in AUDIO_ROOTS, the selected AUDIO_INPUT, or max_tap during playback.\nSupply a previous snapshot for equal-duration loudness-matched band deltas. No audio saved.\nExternal routing and matching musical positions must be verified separately.",
   "inputSchema": {
    "properties": {
     "file": {
      "type": "string"
+    },
+    "max_tap": {
+     "default": false,
+     "type": "boolean"
     },
     "reference": {
      "pattern": "^[a-f0-9]{32}$",
@@ -80,6 +84,83 @@
    "type": "object"
   },
   "title": "Analyze audio"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Play a stopped Arrangement range in beats and analyze one enabled Max MCP Tap.\nAllow 100 ms extra playback each side. Constant tempo, 0.5\u201329.75 seconds. Use the\nprevious snapshot as reference for the same section. Returns metrics only.",
+  "inputSchema": {
+   "properties": {
+    "end": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "reference": {
+     "pattern": "^[a-f0-9]{32}$",
+     "type": "string"
+    },
+    "start": {
+     "minimum": 0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "start",
+    "end"
+   ],
+   "type": "object"
+  },
+  "name": "live_analyze_section",
+  "outputSchema": {
+   "$defs": {
+    "AudioAnalysis": {
+     "additionalProperties": true,
+     "properties": {
+      "comparison": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "metrics": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "snapshot": {
+       "type": "string"
+      },
+      "source": {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     },
+     "required": [
+      "snapshot",
+      "source",
+      "metrics"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/AudioAnalysis"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Analyze section"
  },
  {
   "annotations": {

@@ -1,7 +1,7 @@
 """The frozen v2 tool surface and Live scenario proof metadata.
 
 ``FINAL_SURFACE`` maps each tool module (``tools/<module>.py``) to the exact tool names it
-registers: 31 core + 30 additional = 61. The toolset of a module follows the T-002
+registers: 32 core + 34 additional = 66. The toolset of a module follows the T-002
 rule in ``server.toolset_of`` (core domains -> ``core``; else the module name with ``_`` -> ``-``).
 ``LEGACY_TOOLS`` are the pre-v2 names still registered until their batch replaces them; a batch
 removes a legacy name by no longer registering it (this file needs no edit for that).
@@ -13,7 +13,7 @@ removes a legacy name by no longer registering it (this file needs no edit for t
 from __future__ import annotations
 
 FINAL_SURFACE: dict[str, tuple[str, ...]] = {
-    # ---- core (31) ----
+    # ---- core (32) ----
     "session": (
         "live_hello",
         "live_get_session",
@@ -25,6 +25,7 @@ FINAL_SURFACE: dict[str, tuple[str, ...]] = {
     "tracks": (
         "live_get_tracks",
         "live_create_tracks",
+        "live_create_group",
         "live_set_tracks",
         "live_set_mixer",
         "live_delete",
@@ -68,7 +69,9 @@ FINAL_SURFACE: dict[str, tuple[str, ...]] = {
     "view": ("live_view",),
     "devices_advanced": ("live_get_device_extras", "live_set_device_extras"),
     "files": ("live_import_midi", "live_export_midi"),
-    "monitoring": ("live_check_confirmation", "live_analyze_audio"),
+    "monitoring": ("live_check_confirmation", "live_analyze_audio", "live_analyze_section"),
+    "synth": ("live_get_vital_preset", "live_write_vital_preset"),
+    "workflows": ("live_plan_mix",),
     # compatibility toolsets with no standalone tools (song extras live in session get/set)
     "song": (),
     "experimental": (),
@@ -80,23 +83,23 @@ OWNER: dict[str, int] = {
     "clips": 3, "notes": 3, "arrangement": 3, "automation": 3, "editing": 3, "files": 3,
     "devices": 4, "browser": 4, "chain": 4, "drums": 4, "racks": 4, "devices_advanced": 4,
     "als": 5, "organize": 5, "library": 5,
-    "experimental": 1, "monitoring": 2,
+    "experimental": 1, "monitoring": 2, "synth": 4, "workflows": 4,
 }  # fmt: skip
 
 # Pre-v2 names (module -> names) that stay registered until the owning batch replaces them.
 LEGACY_TOOLS: dict[str, tuple[str, ...]] = {}  # every batch has landed; none remain
 
-CORE_LIMIT = 31
-ALL_LIMIT = 61
+CORE_LIMIT = 32
+ALL_LIMIT = 66
 # Typed response contracts add ~23 KB of useful structure. Track input cost separately
 # so output coverage cannot silently pay for an increasingly complex request surface.
 CORE_INPUT_BYTES = 30_000
-CORE_LISTING_BYTES = 68_000  # serialized tools, including concrete output schemas
+CORE_LISTING_BYTES = 70_000  # includes the seed group input and receipt
 CORE_LISTING_TARGET = 64_000
 # What a default install actually lists: core plus the always-on automation and arrangement
 # toolsets. Optional inputs advertise no redundant null branch (server._drop_optional_null).
-DEFAULT_INPUT_BYTES = 36_500  # Range selection and reversible creation.
-DEFAULT_LISTING_BYTES = 86_000  # Includes meter range and scoped rollback.
+DEFAULT_INPUT_BYTES = 37_000
+DEFAULT_LISTING_BYTES = 88_500  # Includes reversible creation and seed group plans.
 
 # The nine ordered phases of the complete Live proof. Scenario files
 # in scripts/final_cases/*.json name one of these as their ``phase``.

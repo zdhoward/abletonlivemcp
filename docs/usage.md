@@ -15,7 +15,7 @@ Set-label persistence after save/reopen remains experimental.
 
 ## Toolsets
 
-A default install enables 38 tools: `core` (31), `automation` (2) and `arrangement` (5).
+A default install enables 39 tools: `core` (32), `automation` (2) and `arrangement` (5).
 Those toolsets stay enabled. To add others, set `ABLETONLIVEMCP_TOOLSETS` in the MCP
 server's environment. Add this field alongside `command` and `args` in your client config:
 
@@ -24,7 +24,8 @@ server's environment. Add this field alongside `command` and `args` in your clie
 ```
 
 Other opt-ins are `organize`, `als`, `library`, `recording`, `editing`, `song`, `view`,
-`devices-advanced`, `monitoring` and `files`. `all` selects every non-experimental toolset (61 tools).
+`devices-advanced`, `monitoring`, `workflows`, `synth` and `files`.
+`all` selects every non-experimental toolset (66 tools).
 You can instead add `"toolsets": "drums,racks"` to your existing private bridge config.
 The environment takes precedence. Both are read when the server starts; open a new
 client session so the client refreshes its tool list. Unknown toolset names stop startup.
@@ -40,14 +41,66 @@ Read `docs://engineering` for the complete offline glossary. Neither lookup chan
 
 For example, to put all drums through one compressor, first inspect group membership,
 routing and diagnostics. Reuse the drum Group Track if it carries the intended tracks.
-If a new group is needed, select those tracks in Live and choose **Group Tracks**.
-The MCP can inspect groups and process them, but cannot create them. Refresh track
+To regroup existing tracks, select them in Live and choose **Group Tracks**. Refresh
 indices and check for outputs bypassing the group before loading the compressor.
 
 Use a Return Track for a shared reverb send. For processing the final stereo output,
 inspect Main. Live's **Drum Buss** device is an effect, separate from the drum group.
 
+### Create a new submix
+
+In a template, group one empty track and name the group **Seed**. Keep the group at the
+top level, routed to Main, with its child routed to the group. Leave both free of devices,
+clips, active sends, automation, mute, solo and arm. Read the current index with
+`live_get_tracks`. For example, if Seed is at index 2, preview with `live_create_group`:
+
+```json
+{"seed_track":2,"expect_name":"Seed","name":"Drums","dry_run":true,
+ "members":[{"kind":"midi","name":"Kick"},{"kind":"audio","name":"Room"}]}
+```
+
+Review inherited mixer values and insertion indices. Set `dry_run` to false to duplicate the
+seed and insert the new tracks ahead of its copied placeholder. The original seed and the
+empty placeholder remain. On a partial result, inspect `created` and `problems` before any
+further edits. Never retry a partial creation blindly. This relies on unverified Live behavior.
+
+With `workflows` enabled, use `live_plan_mix(task="drum bus", members=[4,5])` to check an
+existing group. For a group at index 3, try `live_plan_mix(task="glue compression", track=3,
+expect_name="Drums", settings={"threshold_db":-12,"ratio":2})`. Review warnings, then pass
+the returned plan ID to `live_build_chain`. Group device placement needs verification in Live.
+Other tasks include low cut and high cut with `frequency_hz`, and gain trim with `gain_db`.
+Use `append=true` only when the new processor belongs after existing devices.
+
+### Edit a Vital sound
+
+Enable `synth` and set `ABLETONLIVEMCP_VITAL_ROOTS` to absolute preset folders separated by
+the system path separator. Pass an absolute `.vital` file to `live_get_vital_preset`, optionally
+with `sections=["env_1","filter_1"]`. Use the reported units and ranges as the edit contract.
+`live_write_vital_preset` takes the original `source`, a new absolute `file`, and `changes`
+such as `{"env_1_attack":0.01,"filter_1_cutoff":880}`. It verifies a new copy on disk.
+Load that copy in Vital to audition it. Versions before 0.9 are read-only and layouts newer
+than 1.0 are refused. Serum uses a different format.
+
 ## Measure and compare a section
+
+### Max for Live tap
+
+Install the audio extra, enable `monitoring`, set `ABLETONLIVEMCP_MAX_TAP=1` in the host
+environment and restart the MCP client. Build the device once in a User Library folder with
+`python -m abletonlivemcp.max_device "<folder>"`. Keep both generated files together.
+Place **MCP Tap** at the desired point on a track, group or Main. Enable **Stream** on
+exactly one instance and turn it off afterward. It sends raw stereo audio locally while
+playing. See [permissions](permissions.md) for privacy and access details.
+
+- During playback use `live_analyze_audio(seconds=4, max_tap=true)` for an immediate window.
+- For synchronized A/B, stop playback and call `live_analyze_section(start=32, end=48)`.
+  Use zero-based beats at constant tempo and 0.5–29.75 seconds. Allow 100 ms on either side
+  for playback. Repeat with the same tap and `reference` set to the first snapshot ID.
+  Timing comes from Max's host beat clock. The receiver rejects packet loss, clock drift
+  above 35 ms, mismatched references and incomplete coverage. It does not verify the tap's
+  track or compensate for plugin latency. This device still needs testing in Max for Live.
+
+### Meters, loopback and existing audio
 
 With playback stopped, call `live_meter_range(start=32, end=48, tracks=[2, 4])` using
 zero-based beats. This starts audible playback. Poll `live_get_operation` and use the

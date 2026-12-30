@@ -282,6 +282,20 @@ def _load(d, kind, track, root, name, path=None, **extra):
     return d("load_device", {"root": root, "path": [name], "targets": [target], **extra})
 
 
+def test_group_insert_uses_the_selected_group_and_reads_back_placement(env):
+    song, app, d = env
+    group = song.tracks[0]
+    group.is_foldable = True
+    group.devices = []
+    app.browser.hook = lambda item: song.view.selected_track.devices.append(D(item.name))
+    op = _load(d, "track", 0, "audio_effects", "Reverb")
+    assert op["state"] == "pending" and op["unverified"] == ["load.group"]
+    d.operations.tick(), d.operations.tick()
+    rec = d("operation", {"operation": op["operation"]})
+    assert rec["state"] == "ready" and rec["result"]["devices_after"] == ["Reverb"]
+    assert song.tracks[1].devices == []
+
+
 def test_load_onto_a_return_is_observed_by_identity_diff(env):
     song, app, d = env
     rev = song.return_tracks[0]

@@ -469,7 +469,37 @@ class MeterRange(TypedDict):
     seconds: float
 
 
+@open_output
+class VitalPreset(TypedDict):
+    file: str
+    preset: Row
+    sections_available: list[str]
+
+
+@open_output
+class VitalWrite(TypedDict):
+    file: str
+    source: str
+    changes: list[Row]
+    verified: bool
+    loaded_in_live: bool
+
+
+@open_output
+class MixWorkflow(TypedDict):
+    task: str
+    generation: int
+    status: str
+    warnings: list[str]
+    next: list[Row]
+
+
 TOOL_OUTPUTS: dict[str, type] = {
+    "live_create_group": _untrusted("GroupCreateReply", WriteReceipt),
+    "live_get_vital_preset": _untrusted("VitalReply", VitalPreset),
+    "live_write_vital_preset": VitalWrite,
+    "live_plan_mix": _untrusted("WorkflowReply", MixWorkflow),
+    "live_analyze_section": _untrusted("SectionReply", AudioAnalysis),
     "live_check_confirmation": ConfirmationTest,
     "live_analyze_audio": _untrusted("AnalysisReply", AudioAnalysis),
     "live_meter_range": MeterRange,

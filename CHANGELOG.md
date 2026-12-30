@@ -6,6 +6,9 @@ minor version once the first public release is tagged.
 
 ## [Unreleased]
 
+- Create native submixes from a seed group and plan inserts by engineering term.
+- Added optional Vital preset editing and stereo measurement through a Max for Live tap.
+
 - Added position-checked range metering, optional local audio comparison and a harmless
   confirmation probe. MIDI arrangement additions can now be reverted by receipt.
 - Exposed track routing dependencies, plugin control visibility, preset readback and

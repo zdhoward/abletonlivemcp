@@ -17,17 +17,24 @@ to false enables only the listed capabilities:
 
 | Permission | Allows |
 | --- | --- |
-| `transport` | Playback, range metering, launches, selection, and view changes |
+| `transport` | Playback, range metering, section analysis, launches, selection, and view changes |
 | `edit` | Track/clip/device edits, recording, chain builds, and undo/redo |
-| `files` | MIDI export; MIDI import additionally requires `edit` |
+| `files` | MIDI export and new Vital preset copies. MIDI import also requires `edit` |
 | `delete` | Deletion, with human form confirmation at the MCP layer (see below) |
 
 `live_revert_arrangement_clips` needs both `edit` and `delete` and a fresh confirmation.
 The optional `live_check_confirmation` probe checks for an explicit boolean true. It works
 in read-only mode, makes no changes and grants no permission for later calls.
 
-Host audio analysis requires the monitoring toolset and explicit audio roots or a selected
-input. Read-only mode allows these measurements. MIDI file roots grant no audio access.
+Host audio analysis requires the monitoring toolset and explicit audio roots, a selected
+input or an enabled Max tap. Read-only mode allows measurements of existing playback.
+`live_analyze_section` starts playback, so requires transport permission. While Stream is on,
+the tap sends stereo samples during playback over unauthenticated UDP on 127.0.0.1:17943.
+Other local programs can receive or spoof this traffic. Turn Stream off after use.
+
+MIDI file roots grant no audio or preset access. Vital reads and copies are confined to
+`ABLETONLIVEMCP_VITAL_ROOTS`. Mix planning is read-only. Applying a chain or creating
+a seed-based group requires `edit`, including the group tool's preview.
 
 `delete` covers `live_delete` and every call that deletes as part of another tool: cue deletes
 in `live_set_cue_points` (`action: "delete"`), `live_create_clips(if_exists="replace")` and

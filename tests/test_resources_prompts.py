@@ -73,7 +73,8 @@ def test_engineering_guidance_on_startup_and_in_hello(monkeypatch):
     reply = session.live_hello(term="Set up a MIX-BUS")
     assert reply["engineering"]["target"] == "Group Track"
     assert "group_bypass" in reply["engineering"]["guidance"]
-    assert "cannot group tracks" in reply["engineering"]["guidance"]
+    assert "live_create_group" in reply["engineering"]["guidance"]
+    assert "cannot group existing tracks" in reply["engineering"]["guidance"]
     assert "engineering" not in session.live_hello()
     assert calls == ["hello", "hello"]
 
@@ -95,6 +96,22 @@ def test_engineering_aliases_are_unique_and_distinguish_audio_paths():
         ("unknown bus", None),
     ):
         assert engineering.lookup(term)["target"] == target
+
+
+def test_engineering_workflows_cover_only_terms_with_an_executable_plan():
+    for term, task in (
+        ("Add a low-cut", "low_cut"),
+        ("LPF", "high_cut"),
+        ("gain trim", "gain_trim"),
+        ("glue compressor", "glue_compression"),
+        ("create a drum bus", "bus"),
+        ("Drum Buss", None),
+        ("insert", None),
+        ("master bus", None),
+        ("reverb bus", None),
+        ("unknown bus", None),
+    ):
+        assert engineering.workflow(term) == task
 
 
 def test_resources_listed():

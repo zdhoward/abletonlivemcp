@@ -9,6 +9,10 @@ server. Explore your Set, edit MIDI, adjust devices and mixer settings, and buil
 effect chains. [Measure a section and compare audio locally](docs/usage.md#measure-and-compare-a-section)
 with the optional monitoring tools.
 
+[Create new submixes](docs/usage.md#create-a-new-submix), plan group processing and
+[edit Vital preset copies](docs/usage.md#edit-a-vital-sound). The Remote Script handles
+Live control. See the [Extensions SDK assessment](docs/extensions-sdk.md) for beta limits.
+
 Works with **Claude Code**, **Codex** and **OpenCode**.
 
 ## Install

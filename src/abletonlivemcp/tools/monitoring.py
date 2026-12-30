@@ -2,10 +2,12 @@
 
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from ..audio_analysis import analyze
-from ..server import _read, _untrusted
+from ..errors import Invalid
+from ..section import capture_playing, capture_section
+from ..server import _call, _control, _read, _untrusted
 from .files import confined
 
 
@@ -21,11 +23,28 @@ def live_analyze_audio(
     file: str | None = None,
     start_seconds: Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)] = 0,
     reference: Annotated[str, Field(pattern="^[a-f0-9]{32}$")] | None = None,
+    max_tap: StrictBool = False,
 ) -> dict:
-    """Measure a WAV/FLAC in AUDIO_ROOTS or the operator-selected AUDIO_INPUT loopback now.
+    """Measure a WAV/FLAC in AUDIO_ROOTS, the selected AUDIO_INPUT, or max_tap during playback.
     Supply a previous snapshot for equal-duration loudness-matched band deltas. No audio saved.
     External routing and matching musical positions must be verified separately."""
+    if max_tap:
+        if file is not None or start_seconds:
+            raise Invalid("max_tap cannot be combined with file or start_seconds")
+        return _untrusted(capture_playing(seconds, reference))
     path = None
     if file is not None:
         path = confined(file, (".wav", ".flac"), "ABLETONLIVEMCP_AUDIO_ROOTS")
     return _untrusted(analyze(seconds, path, start_seconds, reference))
+
+
+@_control
+def live_analyze_section(
+    start: Annotated[float, Field(ge=0, allow_inf_nan=False)],
+    end: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+    reference: Annotated[str, Field(pattern="^[a-f0-9]{32}$")] | None = None,
+) -> dict:
+    """Play a stopped Arrangement range in beats and analyze one enabled Max MCP Tap.
+    Allow 100 ms extra playback each side. Constant tempo, 0.5–29.75 seconds. Use the
+    previous snapshot as reference for the same section. Returns metrics only."""
+    return _untrusted(capture_section(_call, start, end, reference))

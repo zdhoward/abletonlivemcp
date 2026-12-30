@@ -19,5 +19,14 @@
        "expect": "refused:invalid_request", "expect_message": "outside the allowed roots"}
     ],
     "hook": "monitoring.check_audio_file"
+  },
+  {
+    "id": "monitoring-section-off",
+    "phase": "offline_mcp",
+    "tools": ["live_analyze_section"],
+    "steps": [
+      {"tool": "live_analyze_section", "args": {"start": 0, "end": 4},
+       "expect": "refused:invalid_request", "expect_message": "Set ABLETONLIVEMCP_MAX_TAP=1"}
+    ]
   }
 ]

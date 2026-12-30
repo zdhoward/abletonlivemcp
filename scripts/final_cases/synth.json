@@ -1,0 +1,9 @@
+[
+  {
+    "id": "synth-vital-roundtrip",
+    "phase": "offline_mcp",
+    "tools": ["live_get_vital_preset", "live_write_vital_preset"],
+    "steps": [],
+    "hook": "synth.check_vital"
+  }
+]

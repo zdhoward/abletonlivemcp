@@ -1,0 +1,123 @@
+[
+  {
+    "id": "workflows-fixture",
+    "phase": "assembly",
+    "tools": ["live_create_tracks"],
+    "steps": [
+      {"tool": "live_create_tracks", "own": {"label": "mix-audio", "kind": "track"}, "save": "mix_trk",
+       "args": {"tracks": [{"kind": "audio", "name": "${ledger:mix-audio}"}]},
+       "assert": [{"path": "status", "equals": "complete"}]}
+    ]
+  },
+  {
+    "id": "workflows-plan-mix",
+    "phase": "assembly",
+    "tools": ["live_plan_mix", "live_build_chain"],
+    "needs": ["workflows-fixture"],
+    "steps": [
+      {"tool": "live_plan_mix", "expect": "refused:missing_setting",
+       "args": {"task": "low cut", "track": "${mix_trk.applied.0.track}"}},
+      {"tool": "live_plan_mix", "expect": "refused:invalid_setting",
+       "args": {"task": "low cut", "track": "${mix_trk.applied.0.track}",
+                "settings": {"frequency_hz": 80, "gain_db": -3}}},
+      {"tool": "live_plan_mix", "expect": "refused:unsupported_task",
+       "args": {"task": "almcp no such task"}},
+      {"tool": "live_plan_mix", "expect": "refused:name_mismatch",
+       "args": {"task": "low cut", "track": "${mix_trk.applied.0.track}",
+                "expect_name": "almcp-no-such-track", "settings": {"frequency_hz": 80}}},
+      {"tool": "live_plan_mix", "expect": "refused:wrong_target",
+       "args": {"task": "mix bus", "track": "master"}},
+      {"tool": "live_plan_mix",
+       "args": {"task": "mix bus", "members": ["${mix_trk.applied.0.track}"]},
+       "assert": [{"path": "status", "equals": "manual"}, {"path": "plan", "equals": null},
+                  {"path": "next.0.tool", "equals": "live_get_tracks"}]},
+      {"tool": "live_plan_mix", "save": "mix_plan",
+       "args": {"task": "low cut", "track": "${mix_trk.applied.0.track}",
+                "expect_name": "${ledger:mix-audio}", "settings": {"frequency_hz": 80}},
+       "assert": [{"path": "task", "equals": "low_cut"}, {"path": "status", "equals": "ready"},
+                  {"path": "plan.stages.0.device", "equals": "EQ Eight"},
+                  {"path": "next.0.tool", "equals": "live_build_chain"}]},
+      {"tool": "live_get_tracks",
+       "args": {"tracks": ["${mix_trk.applied.0.track}"], "include": ["devices"]},
+       "assert": [{"path": "tracks.0.devices", "equals": []}]},
+      {"tool": "live_build_chain", "args": {"plan_id": "${mix_plan.next.0.args.plan_id}"},
+       "assert": [{"path": "status", "equals": "complete"}]},
+      {"tool": "live_get_tracks",
+       "args": {"tracks": ["${mix_trk.applied.0.track}"], "include": ["devices"]},
+       "assert": [{"path": "tracks.0.devices.0.name", "equals": "EQ Eight"}]},
+      {"tool": "live_plan_mix", "expect": "refused:occupied",
+       "args": {"task": "low cut", "track": "${mix_trk.applied.0.track}",
+                "settings": {"frequency_hz": 80}}}
+    ]
+  },
+  {
+    "id": "group-seed-refused",
+    "phase": "assembly",
+    "tools": ["live_create_group"],
+    "needs": ["workflows-fixture"],
+    "steps": [
+      {"tool": "live_get_tracks", "save": "group_before"},
+      {"tool": "live_create_group", "expect": "refused:unsuitable_seed",
+       "expect_message": "is not a group track",
+       "args": {"seed_track": "${mix_trk.applied.0.track}", "expect_name": "${ledger:mix-audio}",
+                "name": "ALMCP-FINAL never created", "dry_run": true,
+                "members": [{"kind": "audio", "name": "ALMCP-FINAL never created member"}]}},
+      {"tool": "live_create_group", "expect": "refused:name_mismatch",
+       "args": {"seed_track": "${mix_trk.applied.0.track}", "expect_name": "almcp-no-such-track",
+                "name": "ALMCP-FINAL never created", "dry_run": true,
+                "members": [{"kind": "audio", "name": "ALMCP-FINAL never created member"}]}}
+    ],
+    "hook": "workflows.check_same_tracks"
+  },
+  {
+    "id": "group-seed-find",
+    "phase": "persistence_finish",
+    "opt_in": "seed_group",
+    "tools": ["live_get_tracks"],
+    "steps": [
+      {"tool": "live_get_tracks", "args": {"include": ["groups"]}, "save": "group_before"}
+    ],
+    "hook": "workflows.find_seed"
+  },
+  {
+    "id": "group-create",
+    "phase": "persistence_finish",
+    "opt_in": "seed_group",
+    "tools": ["live_create_group", "live_plan_mix"],
+    "needs": ["group-seed-find"],
+    "steps": [
+      {"tool": "live_create_group", "save": "group_plan",
+       "args": {"seed_track": "${group_seed.track}", "expect_name": "${group_seed.name}",
+                "name": "${ledger:group}", "dry_run": true,
+                "members": [{"kind": "midi", "name": "${ledger:group-midi}"},
+                            {"kind": "audio", "name": "${ledger:group-audio}"}]},
+       "assert": [{"path": "dry_run", "equals": true}, {"path": "applied", "equals": []}]},
+      {"tool": "live_create_group", "save": "group_made",
+       "args": {"seed_track": "${group_seed.track}", "expect_name": "${group_seed.name}",
+                "name": "${ledger:group}",
+                "members": [{"kind": "midi", "name": "${ledger:group-midi}"},
+                            {"kind": "audio", "name": "${ledger:group-audio}"}]},
+       "assert": [{"path": "status", "equals": "complete"}, {"path": "problems", "equals": []}]},
+      {"tool": "live_get_tracks", "args": {"include": ["groups"]}, "save": "group_after"},
+      {"tool": "live_plan_mix",
+       "args": {"task": "drum bus", "track": "${group_made.group.track}",
+                "expect_name": "${ledger:group}"},
+       "assert": [{"path": "status", "equals": "reuse"}, {"path": "plan", "equals": null}]}
+    ],
+    "hook": "workflows.check_group"
+  },
+  {
+    "id": "group-delete",
+    "phase": "persistence_finish",
+    "opt_in": "seed_group",
+    "tools": ["live_delete"],
+    "needs": ["group-create"],
+    "steps": [
+      {"tool": "live_delete", "confirm": "accept",
+       "args": {"targets": [{"kind": "track", "track": "${group_made.group.track}",
+                             "expect_name": "${ledger:group}"}]},
+       "assert": [{"path": "status", "equals": "complete"}]}
+    ],
+    "hook": "workflows.check_same_tracks"
+  }
+]

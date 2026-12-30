@@ -368,11 +368,11 @@ def read_target(call, track, path=()) -> tuple[str, str | None, tuple[str, ...],
     """(kind, name, device class names, device rows) of a container, read fresh."""
     info = call("device_list", _loc(track, path))
     owner = info["owner"]
-    if owner.get("is_group"):
-        raise ChainError("a group track holds no devices")
     if path:
         kind = "drum_pad" if isinstance(path[-1], str) else "chain"
         name = info.get("container_name")
+    elif owner.get("is_group"):
+        kind, name = "group", owner["name"]
     elif owner["kind"] == "track":
         kind = "midi_track" if owner["has_midi_input"] else "audio_track"
         name = owner["name"]
@@ -445,6 +445,8 @@ class _Stock:
 
 def _check_roots(stages, target: BuildTarget) -> None:
     for i, st in enumerate(stages):
+        if target.kind == "group" and st.root not in FX_ROOTS:
+            raise ChainError("Group inserts require an audio effect")
         if st.root not in LOAD_ROOTS:
             raise ChainError(f"only {list(LOAD_ROOTS)} items can be built, not {st.root!r}")
         if st.root in SOURCE_ROOTS and (i or target.devices or target.kind not in MIDI_KINDS):

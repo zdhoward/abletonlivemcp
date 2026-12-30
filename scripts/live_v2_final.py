@@ -33,6 +33,13 @@ delete the owner's material. Destructive steps therefore always pass ``expect_na
 name no target: a clip revert lists the clips read from Live, which must all be ledger-owned, and
 the confirmation test changes nothing.
 
+Opt-in: a scenario with ``"opt_in": "seed_group"`` runs only with ``--seed-group NAME``: a group
+made by hand in a disposable Set (one empty child track), because Live gives scripts no way to
+make the first group. Without the option those scenarios are listed as not run.
+
+Isolation: the server started here has the Max tap off (no section capture can start) and Vital
+presets confined to a private temporary folder, deleted afterwards.
+
 Coverage: every tool the server registers must be named by at least one scenario; a gap fails the
 run (``--check`` verifies coverage and the manifest offline, without Live).
 
@@ -100,6 +107,7 @@ ENV_KEYS = (
 )  # fmt: skip
 BUILD_KEYS = ("git", "dirty", "script_version", "script_build", "live_version", "env")
 SCRATCH_PREFIX = "ALMCP-FINAL"
+OPT_INS = ("seed_group",)  # a scenario's "opt_in" value -> the option of the same name
 EXPECTS = re.compile(r"^(ok|refused|refused:[A-Za-z_]+|ok_or_unsupported)$")
 TEMPLATE = re.compile(r"\$\{([^}]+)\}")
 REVERT = "(live_revert_arrangement_clips)."  # ends the first line of a revert's question
@@ -132,6 +140,8 @@ def load_cases(directory: Path = CASES_DIR) -> list[dict]:
                 raise ManifestError(f"{where}: duplicate id {case['id']!r}")
             if case.get("phase") not in PHASES:
                 raise ManifestError(f"{where}: phase must be one of {PHASES}")
+            if case.get("opt_in", OPT_INS[0]) not in OPT_INS:
+                raise ManifestError(f"{where}: opt_in must be one of {OPT_INS}")
             for step in case.get("steps", []):
                 if not isinstance(step, dict) or not isinstance(step.get("tool"), str):
                     raise ManifestError(f"{where}: every step names a 'tool'")
@@ -408,6 +418,11 @@ async def run_case(run: Run, case: dict) -> dict:
 
 
 async def run_all(cases: list[dict], args, state: dict) -> list[dict]:
+    with tempfile.TemporaryDirectory(prefix="almcp-final-vital-") as vital_root:
+        return await _run_all(cases, args, state, vital_root)
+
+
+async def _run_all(cases: list[dict], args, state: dict, vital_root: str) -> list[dict]:
     run_id = time.strftime("%m%d-%H%M%S")
     results: list[dict] = []
     done: dict[str, str] = {}  # --only selects every needed scenario, so nothing is assumed
@@ -416,11 +431,13 @@ async def run_all(cases: list[dict], args, state: dict) -> list[dict]:
     async def elicit(ctx, params):
         return await holder["run"].elicit(ctx, params)
 
-    # Audio analysis reads only the scratch folder here; no input device, so nothing is captured.
-    audio = {
+    # Audio analysis reads only the scratch folder here; no input device and no Max tap, so
+    # nothing is captured. Personal Vital folders are replaced by the private one.
+    isolated = {
+        "ABLETONLIVEMCP_MAX_TAP": "0", "ABLETONLIVEMCP_VITAL_ROOTS": vital_root,
         "ABLETONLIVEMCP_AUDIO_ROOTS": tempfile.gettempdir(), "ABLETONLIVEMCP_AUDIO_INPUT": "",
     }  # fmt: skip
-    params = server_params(toolsets="all", extra_env=audio)
+    params = server_params(toolsets="all", extra_env=isolated)
     async with (
         stdio_client(params) as (r, w),
         ClientSession(r, w, elicitation_callback=elicit) as session,
@@ -434,6 +451,7 @@ async def run_all(cases: list[dict], args, state: dict) -> list[dict]:
             run.ledger, run.confirmations, results
         )
         run.saved["scratch_dir"] = tempfile.gettempdir().replace("\\", "/")
+        run.saved["vital_root"], run.saved["seed_group"] = vital_root, args.seed_group
         state["listed"] = h.tool_names
         hello = await h.tool("live_hello")
         version = hello.get("live_version")
@@ -604,6 +622,14 @@ def _select(cases: list[dict], only: str | None) -> list[dict]:
     return [c for c in cases if c["id"] in wanted]
 
 
+def _split_opt_in(cases: list[dict], args) -> tuple[list[dict], list[str]]:
+    """(scenarios to run, ids left out because their option was not given)."""
+    skipped = [c["id"] for c in cases if c.get("opt_in") and not getattr(args, c["opt_in"])]
+    if skipped and args.only:
+        raise ManifestError(f"{skipped} need --seed-group NAME")
+    return [c for c in cases if c["id"] not in skipped], skipped
+
+
 def _prior() -> list[dict]:
     """Rows of the previous subset rerun (never the full-run file)."""
     try:
@@ -615,7 +641,9 @@ def _prior() -> list[dict]:
 def execute(args, state: dict) -> int:
     try:
         cases = load_cases()
-        selected = _select(cases, args.only)
+        selected, skipped = _select(cases, args.only), []
+        if not args.check:
+            selected, skipped = _split_opt_in(selected, args)
     except ManifestError as exc:
         print(f"RESULT: ABORT (exit 2): bad scenario manifest: {exc}")
         return 2
@@ -627,6 +655,8 @@ def execute(args, state: dict) -> int:
         code = 1 if gaps else 0
         print(f"RESULT: {'FAIL' if code else 'PASS'} (exit {code}): offline manifest check")
         return code
+    if skipped:
+        print(f"info not run (needs --seed-group NAME): {', '.join(skipped)}")
     prior = _prior() if args.only else []
     hashes = {c["id"]: case_hash(c) for c in cases}
     state["gaps"] = gaps
@@ -679,6 +709,9 @@ def scratch_policy(enabled):
 def main(argv=None) -> int:
     p: argparse.ArgumentParser = base_parser(__doc__.split("\n\n")[0])
     p.add_argument("--only", help="comma-separated scenario ids to rerun (separate evidence)")
+    p.add_argument("--seed-group", metavar="NAME",
+                   help="also create and delete a group from this empty seed group; "
+                        "only in a disposable Set")
     p.add_argument("--check", action="store_true", help="offline: manifest + coverage only")
     p.add_argument("--scratch-writes", action="store_true",
                    help="temporarily enable disposable proof writes; restore safe defaults")

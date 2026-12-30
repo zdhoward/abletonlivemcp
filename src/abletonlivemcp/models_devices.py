@@ -25,9 +25,10 @@ Macro = Annotated[int, Field(ge=1, le=16)]
 Note = Annotated[int, Field(ge=0, le=127)]
 Value = RawValue | str | float | bool
 
-TargetKind = Literal["audio_track", "midi_track", "return", "master", "chain", "drum_pad"]
+TargetKind = Literal["audio_track", "midi_track", "group", "return", "master", "chain", "drum_pad"]
 REF_KIND = {  # a load/build target kind -> its bridge reference kind
     "audio_track": "track",
+    "group": "track",
     "midi_track": "track",
     "return": "return_track",
     "master": "master",

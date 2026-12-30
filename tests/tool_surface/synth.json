@@ -1,0 +1,190 @@
+[
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read a Vital synth .vital preset in VITAL_ROOTS. By default: values in human units for the\nsections in use, and what modulates them. Name `sections` (from `sections_available`) to also\nget each range or choice list. Reads the file, not a Vital loaded in Live. Vital only.",
+  "inputSchema": {
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "sections": {
+     "items": {
+      "enum": [
+       "voice",
+       "macros",
+       "osc_1",
+       "osc_2",
+       "osc_3",
+       "sample",
+       "filter_1",
+       "filter_2",
+       "filter_fx",
+       "env_1",
+       "env_2",
+       "env_3",
+       "env_4",
+       "env_5",
+       "env_6",
+       "lfo_1",
+       "lfo_2",
+       "lfo_3",
+       "lfo_4",
+       "lfo_5",
+       "lfo_6",
+       "lfo_7",
+       "lfo_8",
+       "random_1",
+       "random_2",
+       "random_3",
+       "random_4",
+       "chorus",
+       "compressor",
+       "delay",
+       "distortion",
+       "eq",
+       "flanger",
+       "phaser",
+       "reverb",
+       "modulations"
+      ],
+      "type": "string"
+     },
+     "maxItems": 36,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "type": "object"
+  },
+  "name": "live_get_vital_preset",
+  "outputSchema": {
+   "$defs": {
+    "VitalPreset": {
+     "additionalProperties": true,
+     "properties": {
+      "file": {
+       "type": "string"
+      },
+      "preset": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "sections_available": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "file",
+      "preset",
+      "sections_available"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/VitalPreset"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Get vital preset"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Write an edited copy of a .vital preset to a NEW file in VITAL_ROOTS (an existing file\nrefuses). `changes` maps names from live_get_vital_preset to values in the units it reports:\nnumber, choice name, or true/false. Everything else is preserved and the copy is verified.\nIt is not loaded: the person opens it in Vital.",
+  "inputSchema": {
+   "properties": {
+    "changes": {
+     "additionalProperties": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ]
+     },
+     "maxProperties": 128,
+     "minProperties": 1,
+     "type": "object"
+    },
+    "file": {
+     "type": "string"
+    },
+    "source": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "source",
+    "file",
+    "changes"
+   ],
+   "type": "object"
+  },
+  "name": "live_write_vital_preset",
+  "outputSchema": {
+   "additionalProperties": true,
+   "properties": {
+    "changes": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "file": {
+     "type": "string"
+    },
+    "loaded_in_live": {
+     "type": "boolean"
+    },
+    "source": {
+     "type": "string"
+    },
+    "verified": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "file",
+    "source",
+    "changes",
+    "verified",
+    "loaded_in_live"
+   ],
+   "type": "object"
+  },
+  "title": "Write vital preset"
+ }
+]

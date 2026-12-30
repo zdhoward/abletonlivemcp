@@ -52,9 +52,15 @@ def deletes(tool: str, args: dict | None) -> bool:
 def required_permissions(tool: str, args: dict | None = None) -> frozenset[str]:
     if tool == "live_delete":
         return frozenset({"delete"})
-    if tool in {"live_transport", "live_meter_range", "live_launch", "live_view"}:
+    if tool in {
+        "live_transport",
+        "live_meter_range",
+        "live_analyze_section",
+        "live_launch",
+        "live_view",
+    }:
         return frozenset({"transport"})
-    if tool == "live_export_midi":
+    if tool in {"live_export_midi", "live_write_vital_preset"}:
         return frozenset({"files"})
     if tool == "live_import_midi":
         return frozenset({"files", "edit"})

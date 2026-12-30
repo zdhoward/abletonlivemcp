@@ -107,9 +107,11 @@ def metrics(data, rate):
     }
 
 
-def analyze(seconds, path, start, reference):
+def analyze(seconds, path, start, reference, *, acquire=None, section=None):
     try:
         import numpy as np
+        import pyloudnorm  # noqa: F401 - check before starting playback
+        import scipy.signal  # noqa: F401
         import soundfile as sf
     except (ImportError, OSError) as exc:
         raise Invalid("Install the audio extra for monitoring") from exc
@@ -123,8 +125,16 @@ def analyze(seconds, path, start, reference):
             if reference not in _snapshots or _snapshots[reference][1] != seconds:
                 raise Invalid("Need a current reference with the same duration")
             base = _snapshots[reference][2]
+            if section != _snapshots[reference][3]:
+                raise Invalid("Choose a reference from the same Set, beat range and tempo")
+            if base["lufs"] is None:
+                raise Invalid("Cannot loudness-match silence or gated audio")
         timestamp = time.time()
-        if path is None:
+        if acquire is not None:
+            data, rate, source = acquire()
+            if reference and _snapshots[reference][4] != (source["instance"], rate):
+                raise Invalid("Tap instance or sample rate changed since the reference")
+        elif path is None:
             if start:
                 raise Invalid("start_seconds requires a file")
             import sounddevice as sd
@@ -178,7 +188,8 @@ def analyze(seconds, path, start, reference):
                     for band, level in result["bands_dbfs"].items()
                 },
             }
-        _snapshots[reply["snapshot"]] = (now, seconds, result)
+        tap = (source["instance"], rate) if section else None
+        _snapshots[reply["snapshot"]] = (now, seconds, result, section, tap)
         if len(_snapshots) > 32:
             _snapshots.popitem(last=False)
         return reply

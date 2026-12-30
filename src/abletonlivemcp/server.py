@@ -102,6 +102,8 @@ TOOLSETS = (
     "devices-advanced",
     "files",
     "monitoring",
+    "synth",
+    "workflows",
     "experimental",
 )
 TOOLSETS_ENV = "ABLETONLIVEMCP_TOOLSETS"
