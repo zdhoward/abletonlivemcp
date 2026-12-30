@@ -17,7 +17,7 @@ switches on only after a later tick has read both there; a first playing beat el
 once (``wrong_start``). The launch position is put back afterwards unless the user changed it or
 is playing or recording by then: it is never written under a running transport.
 
-``Song.stop_playing`` may take a tick to show. A stop this call sent is written once and then read
+Transport and record switches may settle on different ticks. Each is written once and read
 back for up to ``STOP_WAIT``: the receipt and the launch position wait for it, a transport that
 still runs by then is ``cleanup_failed``, and playback seen after the stop landed is the user's.
 
@@ -94,7 +94,7 @@ def _bounded(ctx, params, key, attribute, length):
     aligned = launch_was is None or abs(launch_was - start) <= EPS
     st = {"began": None, "played": False, "moved": False, "deadline": now() + LAUNCH_WAIT}
     st["out"] = None  # the result, while the stop and the launch position are read back
-    st["stopping"] = None  # the cleanup row of a stop this call sent that still reads as playing
+    pending = {}  # successful cleanup writes still awaiting readback, keyed by Song attribute
     switches = {attr: getattr(song, attr, None) for _cap, attr in SWITCHES.values()}
     armed = [attr for attr, on in switches.items() if on]
 
@@ -120,10 +120,12 @@ def _bounded(ctx, params, key, attribute, length):
         row = {"was": launch_was, "at": launch_position(song), "state": "restored"}
         moved = row["at"] is not None and all(abs(row["at"] - b) > EPS for b in (start, launch_was))
         playing = bool(song.is_playing)
-        if moved or user_recording() or (playing and st["stopping"] is None):
+        if moved:
             row["state"] = "left_to_user"
-        elif playing:  # our own stop has not landed: nothing is written under a running transport
+        elif pending:
             row["state"] = "not_restored"
+        elif playing or user_recording():
+            row["state"] = "left_to_user"
         elif row["at"] is None or abs(row["at"] - launch_was) > EPS:
             try:
                 song.start_time = launch_was
@@ -135,23 +137,22 @@ def _bounded(ctx, params, key, attribute, length):
         return row
 
     def stop_unseen():
-        """Read a stop this call sent back once, into the receipt; True while it has not landed.
-        The stop itself is never sent again."""
-        row, out = st["stopping"], st["out"]
-        if row is None:
-            return False
-        playing = bool(song.is_playing)
-        row["observed"] = out["restored"]["is_playing"] = playing
-        row["restored"] = not playing
-        if not playing:
-            out["recorded_beats"] = max(0.0, song.current_song_time - start)
-            st["stopping"] = None  # from here on a running transport is the user's
-        return playing
+        """Refresh only unresolved writes. Never send another stop or switch change."""
+        out = st["out"]
+        for key, (row, expected) in list(pending.items()):
+            value = getattr(song, key)
+            row["observed"] = out["restored"][key] = value
+            if value == expected:
+                row["restored"] = True
+                del pending[key]
+                if key == "is_playing":
+                    out["recorded_beats"] = max(0.0, song.current_song_time - start)
+        return bool(pending)
 
     def settle():
         """One tick of the stop's and the launch position's readback, then the result."""
         out = st["out"]
-        if st["stopping"] is not None:
+        if pending:
             if stop_unseen():
                 if now() < st["deadline"]:
                     return None
@@ -172,7 +173,7 @@ def _bounded(ctx, params, key, attribute, length):
     def close(out):
         """End with ``out``; a delayed stop and the launch position get a few ticks to read
         back."""
-        waits = STOP_WAIT if st["stopping"] is not None else LAUNCH_WAIT
+        waits = STOP_WAIT if pending else LAUNCH_WAIT
         st["out"], st["deadline"] = out, now() + waits
         return settle()
 
@@ -215,20 +216,21 @@ def _bounded(ctx, params, key, attribute, length):
                 readback[key] = f"unreadable: {type(exc).__name__}"
         # Per step: what it should have left and what the readback shows.
         reads = {attribute: (attribute, before[attribute]), "stop_playing": ("is_playing", False)}
+        failed = False
         for row in cleanup:
             key, expected = reads[row["step"]]
             row["observed"] = readback[key]
             row["restored"] = row["ok"] and readback[key] == expected
-        stop = cleanup[-1] if not before["was_playing"] else None
-        if stop is not None and stop["ok"] and stop["observed"] is True:
-            st["stopping"] = stop  # sent, not shown yet: read back on the next ticks
-        restored = all(row["restored"] for row in cleanup if row is not st["stopping"])
+            if row["ok"] and not row["restored"] and isinstance(readback[key], bool):
+                pending[key] = (row, expected)
+            elif not row["restored"]:
+                failed = True
         out = {
             "recorded_beats": readback.pop("recorded_beats"),
             "cleanup": cleanup,
             "restored": readback,
         }
-        if not restored:
+        if failed:
             out["status"] = "cleanup_failed"  # unknown, and the exclusion stays (hold)
         return out
 

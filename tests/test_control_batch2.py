@@ -825,6 +825,38 @@ def test_another_record_switch_changed_before_the_recording_starts_wins(live, mo
     assert snap["result"]["launch_position"]["state"] == state and song.start_time == launch
 
 
+@pytest.mark.parametrize("lands", [True, False])
+def test_switch_release_can_lag_behind_transport_stop(live, monkeypatch, lands):
+    song, _, d, g = live
+    writes = []
+    state = [False]
+
+    def write(_, value):
+        writes.append(value)
+        if value:
+            state[0] = True
+
+    monkeypatch.setattr(Song, "record_mode", property(lambda _: state[0], write), raising=False)
+    op = record_to_the_stop(d, g, song, moved=True)
+    assert d.operations.get(op)["state"] == "pending"
+    assert not song.is_playing and song.start_time == 8.0
+    if lands:
+        state[0] = False
+    else:
+        clock = d.operations._clock() + 1.5
+        monkeypatch.setattr(d.operations, "_clock", lambda: clock)
+    d.operations.tick()
+    snap = d.operations.get(op)
+    assert writes == [True, False]
+    assert snap["result"]["cleanup"][0]["restored"] is lands
+    if lands:
+        assert snap["state"] == "ready" and song.start_time == 40.0
+        assert snap["result"]["restored"]["record_mode"] is False
+    else:
+        assert snap["reason"] == "cleanup_failed" and song.start_time == 8.0
+        assert snap["result"]["launch_position"]["state"] == "not_restored"
+
+
 def delayed_stop(monkeypatch, song):
     """``stop_playing`` that does not show until ``land()``; the stops sent, and ``land``."""
     sent = []
