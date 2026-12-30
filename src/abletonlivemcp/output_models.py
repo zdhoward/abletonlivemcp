@@ -448,12 +448,21 @@ def _untrusted(name: str, payload: Any) -> type:
 
 
 @open_output
-class AudioAnalysis(TypedDict):
-    snapshot: NotRequired[str]
-    mode: NotRequired[str]
+class AnalysisFields(TypedDict):
     source: Row
     metrics: Row
     comparison: NotRequired[Row]
+
+
+@open_output
+class AudioAnalysis(AnalysisFields):
+    snapshot: NotRequired[str]
+    mode: NotRequired[str]
+
+
+@open_output
+class SectionAnalysis(AnalysisFields):
+    snapshot: str
 
 
 @open_output
@@ -500,7 +509,7 @@ TOOL_OUTPUTS: dict[str, type] = {
     "live_get_vital_preset": _untrusted("VitalReply", VitalPreset),
     "live_write_vital_preset": VitalWrite,
     "live_plan_mix": _untrusted("WorkflowReply", MixWorkflow),
-    "live_analyze_section": _untrusted("SectionReply", AudioAnalysis),
+    "live_analyze_section": _untrusted("SectionReply", SectionAnalysis),
     "live_check_confirmation": ConfirmationTest,
     "live_analyze_audio": _untrusted("AnalysisReply", AudioAnalysis),
     "live_meter_range": MeterRange,

@@ -408,6 +408,23 @@ def refuse_playhead(monkeypatch, song):
     return at
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_finalizer_does_not_seek_before_stop_is_confirmed(rig, monkeypatch, fails):
+    def stop():
+        if fails:
+            raise RuntimeError("stop refused")
+
+    rig.begin()
+    rig.sampling()
+    song = rig.song
+    monkeypatch.setattr(song, "stop_playing", stop)
+    before = song.start_time, song.current_song_time
+    snap = stall(rig)
+    assert song.is_playing and (song.start_time, song.current_song_time) == before
+    assert snap["reason"] == "cleanup_failed"
+    assert rig.call()["code"] == "transport_busy"
+
+
 def test_the_finalizer_reports_a_refused_playhead_and_holds_until_it_is_moved(rig, monkeypatch):
     rig.begin()
     rig.sampling()

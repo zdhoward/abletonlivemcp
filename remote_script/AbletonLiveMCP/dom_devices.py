@@ -228,6 +228,12 @@ def device_parameters(ctx, p):
     if p.get("omit_refs") is True:
         nodes = None
     selectors = p.get("ref_selectors")
+    if "ref_selectors" in p:
+        if not isinstance(selectors, list) or any(
+            not (type(s) is int and s >= 0 or isinstance(s, str) and s.strip()) for s in selectors
+        ):
+            raise Invalid("'ref_selectors' must be a list of parameter names or indices")
+        selectors = {s.lower() if isinstance(s, str) else s for s in selectors}
     rows = []
     for i in range(offset, end):
         q = params[i]

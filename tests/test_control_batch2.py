@@ -714,6 +714,7 @@ def take_controls(d, g):
         ("launch", {"action": "fire", "targets": [{"kind": "scene", "ref": scene}]}),
         ("transport", {"generation": g, "action": "stop_all_clips"}),
         ("record", {"generation": g, "action": "capture_midi"}),
+        ("record", {"generation": g, "action": "capture_and_insert_scene"}),
     )
     return [d(method, params).get("code") for method, params in calls]
 
@@ -726,24 +727,26 @@ def test_take_controls_wait_for_the_recording_and_end_with_it(live, monkeypatch)
     song.stop_all_clips = lambda: None
     captured = []
     song.can_capture_midi, song.capture_midi = True, captured.append
+    song.capture_and_insert_scene = lambda: song.scenes.append(Scene("captured"))
     at, hold, _bad = lagging_launch(monkeypatch, song)
     hold.append("arming")
     op = begin_recording(d, g)
     d.operations.tick()  # the launch position is not at the playhead yet
-    busy = ["transport_busy"] * 3
+    busy = ["transport_busy"] * 4
     assert take_controls(d, g) == busy and not captured and not song.record_mode
+    assert len(song.scenes) == 2
     assert d("transport", {"generation": g, "action": "stop"})["code"] == "transport_busy"
     hold.clear()
     at["launch"] = 8.0
     d.operations.tick()
     assert song.record_mode and song.is_playing
-    assert take_controls(d, g) == [None] * 3 and captured == [0]
+    assert take_controls(d, g) == [None] * 4 and captured == [0] and len(song.scenes) == 3
     d.operations.tick()
     hold.append("returning")
     song.current_song_time = 10.0
     d.operations.tick()  # the recording is over; the launch position is not back
     assert d.operations.get(op)["state"] == "pending" and not song.record_mode
-    assert take_controls(d, g) == busy and captured == [0]
+    assert take_controls(d, g) == busy and captured == [0] and len(song.scenes) == 3
     song.is_playing = True  # a running transport can always be stopped
     assert d("transport", {"generation": g, "action": "stop"})["is_playing"] is False
     hold.clear()
@@ -781,6 +784,175 @@ def test_a_recording_leaves_the_launch_position_under_the_users_playback(
     assert result["launch_position"]["state"] == "left_to_user", result
     assert result.get("status") != "cleanup_failed"
     assert song.is_playing is (phase == "arm") and song.session_record is (phase == "settle")
+
+
+@pytest.mark.parametrize("kind", ["meter_range", "cue_points"])
+def test_capture_scene_waits_for_a_meter_or_cue_task(live, kind):
+    """capture_and_insert_scene relaunches what plays; it ran under a metering or cue task."""
+    song, _a, d, g = live
+    song.capture_and_insert_scene = lambda: song.scenes.append(Scene("captured"))
+    done = []
+    d.operations.start_task(kind, lambda: {"done": True} if done else None, timeout=5.0)
+    args = {"generation": g, "action": "capture_and_insert_scene"}
+    assert d("record", args)["code"] == "transport_busy" and len(song.scenes) == 2
+    done.append(True)
+    d.operations.tick()
+    assert d("record", args)["scenes_added"] == 1
+
+
+@pytest.mark.parametrize("switch", ["session_record", "arrangement_overdub"])
+def test_another_record_switch_changed_before_the_recording_starts_wins(live, monkeypatch, switch):
+    """Only the requested switch was compared while the launch position was read back, so a
+    recording began on top of a switch the user had just changed."""
+    song, _a, d, g = live
+    song.current_song_time, song.start_time = 8.0, 40.0
+    song.arrangement_overdub = True
+    _at, hold, bad = lagging_launch(monkeypatch, song)
+    hold.append("arming")
+    op = begin_recording(d, g)
+    d.operations.tick()  # still waiting for the launch position
+    hold.clear()
+    song.start_time = 8.0
+    setattr(song, switch, not getattr(song, switch))  # the user's
+    d.operations.tick()
+    snap = d.operations.get(op)
+    assert snap["state"] == "failed" and snap["result"]["rejected"]["code"] == "transport_changed"
+    assert not song.record_mode and not song.is_playing and bad == []
+    assert song.session_record is (switch == "session_record")
+    assert song.arrangement_overdub is (switch == "session_record")
+    # A switch the user turned on keeps the launch position; one turned off records nothing.
+    state, launch = ("left_to_user", 8.0) if switch == "session_record" else ("restored", 40.0)
+    assert snap["result"]["launch_position"]["state"] == state and song.start_time == launch
+
+
+def delayed_stop(monkeypatch, song):
+    """``stop_playing`` that does not show until ``land()``; the stops sent, and ``land``."""
+    sent = []
+    monkeypatch.setattr(Song, "stop_playing", lambda self: sent.append(self.current_song_time))
+
+    def land():
+        song.is_playing = False
+
+    return sent, land
+
+
+def record_to_the_stop(d, g, song, moved):
+    """A bounded recording up to its cleanup tick; with ``moved``, from a moved launch
+    position."""
+    song.current_song_time = 8.0
+    song.start_time = 40.0 if moved else 8.0
+    op = begin_recording(d, g)
+    if moved:
+        d.operations.tick()  # armed
+    d.operations.tick()  # seen playing
+    song.current_song_time = 10.0
+    d.operations.tick()  # the cleanup: switch off, stop sent
+    return op
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_stop_that_shows_a_tick_later_is_waited_for(live, monkeypatch, moved):
+    """Playback still read as running right after stop_playing: the task ended cleanup_failed
+    and the launch position was reported left_to_user."""
+    song, _a, d, g = live
+    song.start_time = 8.0
+    _at, _hold, bad = lagging_launch(monkeypatch, song)
+    sent, land = delayed_stop(monkeypatch, song)
+    op = record_to_the_stop(d, g, song, moved)
+    snap = d.operations.get(op)
+    assert snap["state"] == "pending" and not song.record_mode and sent == [10.0], snap
+    other = {"generation": g, "action": "session_record", "value": True, "length": 2}
+    assert d("record", other)["code"] == "recording_active"
+    song.current_song_time = 10.25  # where the transport came to rest
+    land()
+    d.operations.tick()
+    snap = d.operations.get(op)
+    result = snap["result"]
+    assert snap["state"] == "ready" and "status" not in result, snap
+    assert result["cleanup"][-1] == {
+        "step": "stop_playing", "ok": True, "observed": False, "restored": True}  # fmt: skip
+    assert result["restored"] == {"record_mode": False, "is_playing": False}
+    assert result["recorded_beats"] == 2.25 and sent == [10.0] and bad == []
+    if moved:
+        assert result["launch_position"]["state"] == "restored" and song.start_time == 40.0
+    else:
+        assert "launch_position" not in result
+
+
+@pytest.mark.parametrize("ending", ["deadline", "late_tick", "disconnect"])
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_stop_that_never_shows_fails_safe(live, monkeypatch, moved, ending):
+    song, _a, d, g = live
+    song.start_time = 8.0
+    _at, _hold, bad = lagging_launch(monkeypatch, song)
+    sent, _land = delayed_stop(monkeypatch, song)
+    op = record_to_the_stop(d, g, song, moved)
+    if ending == "disconnect":
+        d.operations.invalidate()
+    else:
+        clock = d.operations._clock() + (1.5 if ending == "deadline" else 60.0)
+        monkeypatch.setattr(d.operations, "_clock", lambda: clock)
+        d.operations.tick()
+    snap = d.operations.get(op)
+    assert snap["state"] == "unknown" and snap["reason"] == "cleanup_failed", snap
+    result = snap["result"] if ending == "deadline" else snap["result"]["cleanup"]["result"]
+    assert result["status"] == "cleanup_failed"
+    assert result["cleanup"][-1] == {
+        "step": "stop_playing", "ok": True, "observed": True, "restored": False}  # fmt: skip
+    assert sent == [10.0] and bad == [] and song.is_playing and not song.record_mode
+    if moved:  # ours, not the user's: never reported as left to them, never written while playing
+        assert result["launch_position"]["state"] == "not_restored" and song.start_time == 8.0
+    if ending != "disconnect":
+        other = {"generation": g, "action": "session_record", "value": True, "length": 2}
+        assert d("record", other)["code"] == "recording_active" and not song.session_record
+
+
+def test_a_wrong_start_survives_a_delayed_stop(live, monkeypatch):
+    song, _a, d, g = live
+    song.current_song_time, song.start_time = 8.0, 40.0
+
+    def start(self):
+        self.current_song_time, self.is_playing = 40.0, True
+
+    monkeypatch.setattr(Song, "start_playing", start)
+    sent, land = delayed_stop(monkeypatch, song)
+    op = begin_recording(d, g)
+    d.operations.tick()
+    d.operations.tick()
+    assert d.operations.get(op)["state"] == "pending" and sent == [40.0]
+    land()
+    d.operations.tick()
+    snap = d.operations.get(op)
+    assert snap["state"] == "unknown" and snap["reason"] == "wrong_start", snap
+    assert snap["result"]["rejected"]["code"] == "wrong_start" and sent == [40.0]
+    assert snap["result"]["launch_position"]["state"] == "restored"
+    assert not song.record_mode and not song.is_playing and song.start_time == 40.0
+
+
+@pytest.mark.parametrize("takeover", ["session_record", "is_playing"])
+def test_a_takeover_after_a_delayed_stop_keeps_the_launch_position(live, monkeypatch, takeover):
+    """Once the stop has been read back, playback or a record switch is the user's again."""
+    song, _a, d, g = live
+    song.start_time = 8.0
+    _at, hold, bad = lagging_launch(monkeypatch, song)
+    sent, land = delayed_stop(monkeypatch, song)
+    op = record_to_the_stop(d, g, song, moved=True)
+    land()
+    if takeover == "session_record":
+        song.session_record = True  # before the stop was read back
+    else:
+        hold.append("returning")
+        d.operations.tick()  # the stop is read back; the launch position is not back yet
+        assert d.operations.get(op)["state"] == "pending"
+        hold.clear()
+        song.is_playing = True
+    d.operations.tick()
+    snap = d.operations.get(op)
+    assert snap["state"] == "ready" and "status" not in snap["result"], snap
+    assert snap["result"]["launch_position"]["state"] == "left_to_user"
+    assert snap["result"]["cleanup"][-1]["restored"] is True
+    assert sent == [10.0] and bad == [] and song.start_time == 8.0
+    assert getattr(song, takeover) is True
 
 
 def test_trigger_session_record_is_not_exposed(live):

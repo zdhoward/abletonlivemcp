@@ -141,6 +141,18 @@ def test_output_contracts_cover_tools_and_preserve_unknown_receipt_data():
         adapter.validate_python({**receipt, "status": "success"})
 
 
+def test_only_section_analysis_always_requires_a_snapshot():
+    data = {"source": {}, "metrics": {}, "mode": "max_metrics"}
+    reply = {"provenance": "live_object_text_untrusted", "data": data}
+    assert TypeAdapter(TOOL_OUTPUTS["live_analyze_audio"]).validate_python(reply) == reply
+    section = TypeAdapter(TOOL_OUTPUTS["live_analyze_section"])
+    with pytest.raises(ValidationError, match="snapshot"):
+        section.validate_python(reply)
+    data.pop("mode")
+    data["snapshot"] = "reference"
+    assert section.validate_python(reply) == reply
+
+
 def test_tool_counts_stay_within_the_caps():
     core = [s for s in server.SPECS.values() if s.toolset == "core"]
     assert len(core) <= proof_contract.CORE_LIMIT, sorted(s.name for s in core)

@@ -53,5 +53,5 @@ def live_analyze_section(
 ) -> dict:
     """Play a stopped Arrangement range in beats and analyze one enabled Max MCP Tap.
     Allow 100 ms extra playback each side. Constant tempo, 0.5–29.75 seconds. Use the
-    previous snapshot as reference for the same section. Returns metrics only."""
+    previous snapshot as reference for the same section. Returns metrics and a snapshot ID."""
     return _untrusted(capture_section(_call, start, end, reference))

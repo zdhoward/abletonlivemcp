@@ -17,6 +17,10 @@ switches on only after a later tick has read both there; a first playing beat el
 once (``wrong_start``). The launch position is put back afterwards unless the user changed it or
 is playing or recording by then: it is never written under a running transport.
 
+``Song.stop_playing`` may take a tick to show. A stop this call sent is written once and then read
+back for up to ``STOP_WAIT``: the receipt and the launch position wait for it, a transport that
+still runs by then is ``cleanup_failed``, and playback seen after the stop landed is the user's.
+
 ``Song.trigger_session_record`` is deliberately not exposed: a second trigger stops a running
 recording, its start waits for launch quantization (so a beat count cannot bound it) and it
 creates clips in whichever slot is selected. The bounded ``session_record`` switch covers the
@@ -44,6 +48,7 @@ MAX_SECONDS = 8.0
 TASK_SLACK = 1.5
 EPS = 1e-3
 LAUNCH_WAIT = 1.0  # for the launch position to read back, before and after the recording
+STOP_WAIT = 1.0  # for a stop this call sent to read back
 START_SLACK = 1.0  # seconds of playback the first beat may be ahead of the elapsed time
 
 
@@ -88,18 +93,19 @@ def _bounded(ctx, params, key, attribute, length):
     launch_was = None if before["was_playing"] else launch_position(song)
     aligned = launch_was is None or abs(launch_was - start) <= EPS
     st = {"began": None, "played": False, "moved": False, "deadline": now() + LAUNCH_WAIT}
-    st["out"] = None  # the result, while the launch position is on its way back
-    armed = [attr for _cap, attr in SWITCHES.values() if getattr(song, attr, False)]
+    st["out"] = None  # the result, while the stop and the launch position are read back
+    st["stopping"] = None  # the cleanup row of a stop this call sent that still reads as playing
+    switches = {attr: getattr(song, attr, None) for _cap, attr in SWITCHES.values()}
+    armed = [attr for attr, on in switches.items() if on]
 
     def recording():
         """The take itself: from the switch going on until its result. Launching and stopping
         clips belong to it; before and after, they would start what the task is not watching."""
         return st["began"] is not None and st["out"] is None
 
-    def taken_over():
-        """The transport runs or a record switch was turned on: the user's, not ours to move."""
-        switches = (attr for _cap, attr in SWITCHES.values() if attr not in armed)
-        return bool(song.is_playing) or any(getattr(song, attr, False) for attr in switches)
+    def user_recording():
+        """A record switch that was off at the call is on: the user's, not ours to move."""
+        return any(getattr(song, attr, False) for attr in switches if attr not in armed)
 
     def begin():
         """The recording itself; from here on the switch and transport are ours to restore."""
@@ -113,8 +119,11 @@ def _bounded(ctx, params, key, attribute, length):
         over; its report row."""
         row = {"was": launch_was, "at": launch_position(song), "state": "restored"}
         moved = row["at"] is not None and all(abs(row["at"] - b) > EPS for b in (start, launch_was))
-        if moved or taken_over():
+        playing = bool(song.is_playing)
+        if moved or user_recording() or (playing and st["stopping"] is None):
             row["state"] = "left_to_user"
+        elif playing:  # our own stop has not landed: nothing is written under a running transport
+            row["state"] = "not_restored"
         elif row["at"] is None or abs(row["at"] - launch_was) > EPS:
             try:
                 song.start_time = launch_was
@@ -125,25 +134,54 @@ def _bounded(ctx, params, key, attribute, length):
                 row["state"] = "not_restored"
         return row
 
+    def stop_unseen():
+        """Read a stop this call sent back once, into the receipt; True while it has not landed.
+        The stop itself is never sent again."""
+        row, out = st["stopping"], st["out"]
+        if row is None:
+            return False
+        playing = bool(song.is_playing)
+        row["observed"] = out["restored"]["is_playing"] = playing
+        row["restored"] = not playing
+        if not playing:
+            out["recorded_beats"] = max(0.0, song.current_song_time - start)
+            st["stopping"] = None  # from here on a running transport is the user's
+        return playing
+
     def settle():
-        """One tick of the launch position's return, then the result."""
-        row = st["out"]["launch_position"] = send_launch_back()
+        """One tick of the stop's and the launch position's readback, then the result."""
+        out = st["out"]
+        if st["stopping"] is not None:
+            if stop_unseen():
+                if now() < st["deadline"]:
+                    return None
+                out["status"] = "cleanup_failed"  # still running: unknown, the exclusion stays
+                if st["moved"]:
+                    out["launch_position"] = send_launch_back()
+                return out
+            st["deadline"] = now() + LAUNCH_WAIT
+        if not st["moved"]:
+            return out
+        row = out["launch_position"] = send_launch_back()
         if row["state"] == "not_restored":
             if now() < st["deadline"]:
                 return None
-            st["out"]["status"] = "cleanup_failed"
-        return st["out"]
+            out["status"] = "cleanup_failed"
+        return out
 
     def close(out):
-        """End with ``out``; the launch position gets a few ticks to read back."""
-        if not st["moved"]:
-            return out
-        st["out"], st["deadline"] = out, now() + LAUNCH_WAIT
+        """End with ``out``; a delayed stop and the launch position get a few ticks to read
+        back."""
+        waits = STOP_WAIT if st["stopping"] is not None else LAUNCH_WAIT
+        st["out"], st["deadline"] = out, now() + waits
         return settle()
 
     def finalize():
         """Timeout, step error or disconnect: everything back in one go."""
         out = st["out"] if st["out"] is not None else restore() if st["began"] is not None else {}
+        st["out"] = out
+        if stop_unseen():  # no tick left to wait for it
+            out["status"] = "cleanup_failed"
         if st["moved"]:
             out["launch_position"] = send_launch_back()
             if out["launch_position"]["state"] == "not_restored":
@@ -181,7 +219,10 @@ def _bounded(ctx, params, key, attribute, length):
             key, expected = reads[row["step"]]
             row["observed"] = readback[key]
             row["restored"] = row["ok"] and readback[key] == expected
-        restored = all(row["restored"] for row in cleanup)
+        stop = cleanup[-1] if not before["was_playing"] else None
+        if stop is not None and stop["ok"] and stop["observed"] is True:
+            st["stopping"] = stop  # sent, not shown yet: read back on the next ticks
+        restored = all(row["restored"] for row in cleanup if row is not st["stopping"])
         out = {
             "recorded_beats": readback.pop("recorded_beats"),
             "cleanup": cleanup,
@@ -197,7 +238,8 @@ def _bounded(ctx, params, key, attribute, length):
     def arm():
         """Before the recording: wait for both positions, then switch on."""
         at, launch = float(song.current_song_time), launch_position(song)
-        if song.is_playing or getattr(song, attribute) != before[attribute]:
+        changed = any(getattr(song, attr, None) != was for attr, was in switches.items())
+        if song.is_playing or changed:
             return close(rejected("transport_changed", "playback or recording was changed"))
         if abs(at - start) > EPS:
             return close(rejected("playhead_moved", f"the playhead was moved to beat {at:g}"))
@@ -257,10 +299,10 @@ def _bounded(ctx, params, key, attribute, length):
     task = ctx.operations.start_task(
         f"record:{key}",
         step,
-        timeout=seconds + TASK_SLACK + (0.0 if aligned else 2 * LAUNCH_WAIT),
+        timeout=seconds + TASK_SLACK + STOP_WAIT + (0.0 if aligned else 2 * LAUNCH_WAIT),
         finalize=finalize,
         hold=unrestored,
-        limit=MAX_SECONDS + TASK_SLACK + 2 * LAUNCH_WAIT,
+        limit=MAX_SECONDS + TASK_SLACK + STOP_WAIT + 2 * LAUNCH_WAIT,
         controls=recording,
     )
     if aligned:
@@ -300,6 +342,8 @@ def record(ctx, p, _t):
     elif action == "capture_and_insert_scene":
         state = require(ctx, "record.capture_scene", ((song, "capture_and_insert_scene"),))
         before = len(song.scenes)
+        # It captures what plays into a new scene and relaunches it: a take control, like a launch.
+        ctx.operations.check_transport(recording=True)
         song.capture_and_insert_scene()
         out = {"scenes_added": len(song.scenes) - before}
     else:

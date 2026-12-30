@@ -98,7 +98,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Play a stopped Arrangement range in beats and analyze one enabled Max MCP Tap.\nAllow 100 ms extra playback each side. Constant tempo, 0.5\u201329.75 seconds. Use the\nprevious snapshot as reference for the same section. Returns metrics only.",
+  "description": "Play a stopped Arrangement range in beats and analyze one enabled Max MCP Tap.\nAllow 100 ms extra playback each side. Constant tempo, 0.5\u201329.75 seconds. Use the\nprevious snapshot as reference for the same section. Returns metrics and a snapshot ID.",
   "inputSchema": {
    "properties": {
     "end": {
@@ -123,7 +123,7 @@
   "name": "live_analyze_section",
   "outputSchema": {
    "$defs": {
-    "AudioAnalysis": {
+    "SectionAnalysis": {
      "additionalProperties": true,
      "properties": {
       "comparison": {
@@ -133,9 +133,6 @@
       "metrics": {
        "additionalProperties": true,
        "type": "object"
-      },
-      "mode": {
-       "type": "string"
       },
       "snapshot": {
        "type": "string"
@@ -147,7 +144,8 @@
      },
      "required": [
       "source",
-      "metrics"
+      "metrics",
+      "snapshot"
      ],
      "type": "object"
     }
@@ -155,7 +153,7 @@
    "additionalProperties": true,
    "properties": {
     "data": {
-     "$ref": "#/$defs/AudioAnalysis"
+     "$ref": "#/$defs/SectionAnalysis"
     },
     "provenance": {
      "const": "live_object_text_untrusted",

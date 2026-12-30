@@ -502,6 +502,10 @@ class _Run:
         except Exception as exc:  # noqa: BLE001 - the cleanup still runs
             noticed = [{"step": "readback", "error": type(exc).__name__}]
         self.errors = noticed + self.release()
+        # A finalizer has no next tick to wait for Live's stop. Keep the reservation
+        # and report what is still outstanding instead of seeking during playback.
+        if self.ctx.song.is_playing:
+            return self.report(observed=False)
         if self.launch_off():
             self.send_launch()
         if self.moved and not self.keep_playhead:

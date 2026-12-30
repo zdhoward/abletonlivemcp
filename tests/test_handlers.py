@@ -433,6 +433,13 @@ def test_sample_parameter_reads_displays_without_writing(env):
         d("sample_parameter", {"track": 0, "device": 0, "parameter": 9, "values": [0.5]})
 
 
+@pytest.mark.parametrize("selectors", [1, "gain", None, [True], [-1], [1.0], [{}], [""]])
+def test_parameter_reference_selectors_require_names_or_indices(env, selectors):
+    _, _, dispatch = env
+    with pytest.raises(ValueError, match="ref_selectors"):
+        dispatch("device_parameters", {"track": 0, "device": 0, "ref_selectors": selectors})
+
+
 def test_parameter_fingerprint_preserves_existing_references(env):
     song, _, dispatch = env
     params = song.tracks[0].devices[0].parameters
