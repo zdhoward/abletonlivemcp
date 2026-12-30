@@ -486,6 +486,44 @@ def test_parameter_receipt_over_mcp(env, monkeypatch, automated):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("uncertain", [True, False])
+def test_interrupted_parameter_batch_receipt(env, monkeypatch, uncertain):
+    from abletonlivemcp import server
+    from abletonlivemcp.bridge import BridgeError
+    from abletonlivemcp.models_devices import ParamWrite
+    from abletonlivemcp.tools.devices import live_set_device_parameters as edit
+
+    song, _, dispatch = env
+    gain, macro = song.tracks[0].devices[0].parameters
+    gain.default_value = 0.25
+    macro.is_enabled = True
+    writes = []
+
+    def interrupt(method, args):
+        if method == "set_device_parameters":
+            writes.append(args)
+            if len(writes) == 2:
+                raise BridgeError("timeout", "lost response", may_have_applied=uncertain)
+        return dispatch(method, args)
+
+    monkeypatch.setattr(server._bridge, "call", interrupt)
+    monkeypatch.setattr(server, "_writable", lambda *_: None)
+    result = edit(
+        0,
+        [0],
+        [
+            ParamWrite(parameter="Gain", reset=True),
+            ParamWrite(parameter="Macro", value={"raw": 0.75}),
+        ],
+    )
+    assert len(writes) == 2 and result["status"] == "partial"
+    if uncertain:
+        assert "rollback" not in result
+        assert result["rollback_unavailable"]["parameters"] == ["Macro"]
+    else:
+        assert result["rollback"]["parameters"] == 1
+
+
 def test_utility_gain_uses_exposed_output(env, monkeypatch):
     from abletonlivemcp import server
     from abletonlivemcp.models_devices import ParamWrite

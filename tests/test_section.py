@@ -385,6 +385,15 @@ def test_tap_sends_only_audio_it_observed():
     assert left[0] == 500 * 48 and messages[0][4] == pytest.approx(0.01 - 0.04)
 
 
+@pytest.mark.parametrize("rate,buffer", [(176400, 44100), (192000, 48000), (192000, 44100)])
+def test_tap_high_dsp_rate_with_shorter_ring(rate, buffer):
+    ticks = [[ms, 1, ms / 500] for ms in range(440, 541, 20)]
+    _, left = run_tap(rate, ticks, buffer=buffer)
+    assert len(left) == rate // 10
+    levels = run_script(rate, ticks, buffer=buffer, metrics=True)
+    assert len(levels) == 5 and all(m[0] == "/almcp/2/levels" for m in levels)
+
+
 def test_tap_survives_a_stalled_start_at_192_khz_within_max_limits():
     stopped = [[ms, 0, 0] for ms in range(0, 200, 20)]
     messages, left = run_tap(192000, [*stopped, [1580, 1, 0.02]])

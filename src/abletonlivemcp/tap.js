@@ -56,12 +56,16 @@ function list(phase, playing, beat, tempo, flags, dspRate) {
     if (!frames || !rate || !(phase >= 0 && phase <= 1)) return;
     var now = new Date().getTime();
     var end = Math.round(phase * frames) % frames;
-    if (now - lastPoll > 1000 * frames / rate - LEAD_MS - MARGIN_MS) reset();
+    // At 192 kHz a buffer allocated at 44.1 kHz holds only 459 ms of DSP audio.
+    var ringMs = 1000 * frames / rate;
+    var lead = Math.min(LEAD_MS, ringMs / 4);
+    var margin = Math.min(MARGIN_MS, ringMs / 4);
+    if (now - lastPoll > ringMs - lead - margin) reset();
     lastPoll = now;
     if (!playing || previous < 0) {
         if (previous >= 0) {
             var seen = history + (end + frames - previous) % frames;
-            history = Math.min(seen, Math.round(rate * LEAD_MS / 1000));
+            history = Math.min(seen, Math.floor(rate * lead / 1000));
         }
         previous = end;
         sequence = 0;

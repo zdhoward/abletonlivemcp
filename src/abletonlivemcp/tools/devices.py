@@ -9,6 +9,7 @@ from typing import Annotated
 from pydantic import Field, StringConstraints
 
 from .. import chain
+from ..bridge import BridgeError
 from ..errors import Invalid
 from ..models import DevicePath, RawValue, ResponseFormat, TrackSel
 from ..models_devices import DeviceEdit, ParamWrite, container_kind
@@ -286,7 +287,13 @@ def live_set_device_parameters(
     excluded = []
 
     def record(method, args):
-        reply = _call(method, args)
+        try:
+            reply = _call(method, args)
+        except BridgeError as exc:
+            if method == "set_device_parameters" and exc.may_have_applied:
+                uncertain = {w["parameter"] for w in args["writes"]}
+                excluded.extend(q["name"] for q, _ in items if q["ref"] in uncertain)
+            raise
         if method == "set_device_parameters":
             for item, row in zip(args["writes"], reply["results"], strict=True):
                 key = item["parameter"]
@@ -301,7 +308,7 @@ def live_set_device_parameters(
         if excluded:
             return {
                 "rollback_unavailable": {
-                    "reason": "Automation or missing pre-edit values prevent a complete restore",
+                    "reason": "Automation, missing originals or uncertain writes prevent restore",
                     "parameters": excluded,
                 }
             }
