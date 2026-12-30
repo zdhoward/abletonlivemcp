@@ -445,6 +445,54 @@ def test_parameter_fingerprint_preserves_existing_references(env):
     assert check["results"][0]["valid"]
 
 
+def _framed(dispatch):
+    """The dispatch behind the bridge's reply frame: at most MAX_NODES JSON values arrive."""
+    from abletonlivemcp import bridge
+
+    def call(method, params=None):
+        reply = dispatch(method, params)
+        try:
+            bridge._validate({"id": "x", "ok": True, "result": reply})
+        except ValueError as exc:
+            raise bridge.BridgeError("ReplyTooLarge", str(exc), may_have_applied=True) from exc
+        return reply
+
+    return call
+
+
+def test_a_device_too_large_for_one_reply_is_set_and_automated_by_name(env, monkeypatch):
+    from abletonlivemcp import server
+    from abletonlivemcp.models_clips import AutoParam
+    from abletonlivemcp.models_devices import ParamWrite
+    from abletonlivemcp.tools import automation, devices
+
+    song, _, dispatch = env
+    call = _framed(dispatch)
+    monkeypatch.setattr(server._bridge, "call", call)
+    monkeypatch.setattr(server, "_writable", lambda *_: None)
+    params = song.tracks[0].devices[0].parameters
+    params.extend(Param(f"P{i}", 0, 0, 1) for i in range(2, 1100))
+    target = {"track": 0, "device": 0}
+    with pytest.raises(server.BridgeError, match="ReplyTooLarge"):
+        call("device_parameters", {**target, "omit_refs": True})  # the read this replaces
+    held = dispatch("ref_issue", {"targets": [{"kind": "track", "track": 1}]})["refs"][0]["ref"]
+    settings = [
+        ParamWrite(parameter="P1090", value={"raw": 0.75}),
+        ParamWrite(parameter=700, value={"raw": 0.25}),
+    ]
+    out = devices.live_set_device_parameters(0, [0], settings)
+    assert out["status"] == "complete" and [r["name"] for r in out["results"]] == ["P1090", "P700"]
+    assert (params[1090].value, params[700].value) == (0.75, 0.25)
+    check = dispatch("ref_check", {"refs": [{"kind": "track", "ref": held}]})
+    assert check["results"][0]["valid"]  # 1100 rows read, two references issued
+    _, rows, missing = devices._named_params(0, [0], ["p1090", "Nope"])
+    assert [r["index"] for r in rows] == [1090] and missing == ["Nope"]
+    _, rows, complete = devices.all_params(0, [0])
+    assert complete and [r["index"] for r in rows] == list(range(1100))
+    sel = automation.param_selector(0, AutoParam(device=[0], parameter="P1090"))
+    assert sel["parameter"] == 1090
+
+
 @pytest.mark.parametrize("automated", [False, True])
 def test_parameter_receipt_over_mcp(env, monkeypatch, automated):
     import asyncio

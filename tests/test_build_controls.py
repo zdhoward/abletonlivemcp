@@ -11,10 +11,12 @@ import copy
 
 import pytest
 
-from abletonlivemcp import chain
+from abletonlivemcp import bridge, chain
+from abletonlivemcp.bridge import BridgeError
 from abletonlivemcp.chain import ChainError
 
 MAX_REFS = 1024  # safety.MAX_REFS
+PAGE = 128  # dom_devices.PARAM_PAGE
 
 
 def row(name, display="0.00 dB", index=0, **kw):
@@ -82,7 +84,12 @@ class GroupLive:
         return ref
 
     def call(self, method, p=None):
-        return getattr(self, f"_{method}")(p or {})
+        reply = getattr(self, f"_{method}")(p or {})
+        try:  # the bridge frames every reply: one over its JSON node cap never arrives
+            bridge._validate({"id": "x", "ok": True, "result": reply})
+        except ValueError as exc:
+            raise BridgeError("ReplyTooLarge", str(exc), may_have_applied=True) from exc
+        return reply
 
     def _at(self, path):
         return self.top[path[0]] if len(path) == 1 else self.chain[path[2]]
@@ -135,10 +142,22 @@ class GroupLive:
         return {"results": [{"valid": r["ref"] in self.refs} for r in p["refs"]]}
 
     def _device_parameters(self, p):
-        rows = self._at(p["path"])["params"]
-        if p.get("omit_refs"):
-            return copy.deepcopy(rows)
-        return [{**copy.deepcopy(q), "ref": self.issue("param", q)} for q in rows]
+        """Pages, references and the header as dom_devices.device_parameters gives them."""
+        dev = self._at(p["path"])
+        offset = p.get("offset", 0)
+        limit = p.get("limit", len(dev["params"]) if p.get("offset") is None else PAGE)
+        assert limit <= PAGE or p.get("limit") is None
+        picked = p.get("ref_selectors")
+        rows = []
+        for q in dev["params"][offset : offset + limit]:
+            wanted = picked is None or q["index"] in picked or q["name"].lower() in picked
+            rows.append(copy.deepcopy(q))
+            if wanted and not p.get("omit_refs"):
+                rows[-1]["ref"] = self.issue("param", q)
+        if not p.get("with_device"):
+            return rows
+        head = {"name": dev["name"], "class_name": dev["name"], "type": "audio_effect"}
+        return {"device": head, "parameters": rows}
 
     def _load_device(self, p):
         self.top.append(self._device(p["path"][-1]))
@@ -219,4 +238,100 @@ def test_a_control_that_changes_before_its_reference_is_issued_is_not_written():
     stage = {"device": "Big", "params": {"P3": "-3 dB"}}
     out = build(live, chain.make_plan(live.call, [stage], 0, {}, None))
     assert (out.status, out.stop_reason) == ("partial", "settings_unresolved")
+    assert live.writes == []
+
+
+# ---- paged parameter reads -------------------------------------------------------------------
+
+
+def _offsets(live):
+    seen = []
+    read = live._device_parameters
+    live._device_parameters = lambda p: seen.append(p["offset"]) or read(p)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("count", "offsets"),
+    [(0, [0]), (5, [0]), (128, [0, 127]), (129, [0, 127]), (300, [0, 127, 254])],
+)
+def test_parameters_are_read_in_overlapping_pages(count, offsets):
+    live = GroupLive(devices=["Big"], library={"Big": BIG[:count]})
+    seen = _offsets(live)
+    head, rows = chain.read_parameters(live.call, {"track": 0, "path": [0]}, expect=count)
+    assert head["class_name"] == "Big" and [r["index"] for r in rows] == list(range(count))
+    assert seen == offsets and not live.refs
+
+
+def test_a_read_with_references_issues_at_most_one_page_of_them():
+    live = GroupLive(devices=["Big"], library={"Big": BIG})
+    _head, rows = chain.read_parameters(live.call, {"track": 0, "path": [0]}, {})
+    assert len(rows) == 1100 and len(live.refs) == PAGE
+    assert ["ref" in r for r in rows] == [True] * PAGE + [False] * (1100 - PAGE)
+    live.refs.clear()
+    picked = {"ref_selectors": [3, "p1090"]}
+    _head, rows = chain.read_parameters(live.call, {"track": 0, "path": [0]}, picked)
+    assert [r["index"] for r in rows if "ref" in r] == [3, 1090] and len(live.refs) == 2
+
+
+def _shift_after_first_page(live, change):
+    read = live._device_parameters
+
+    def moved(p):
+        if p.get("offset") and change:
+            change.pop()(live.top[0])
+            for i, q in enumerate(live.top[0]["params"]):
+                q["index"] = i
+        return read(p)
+
+    live._device_parameters = moved
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda dev: dev["params"].pop(5),
+        lambda dev: dev["params"].insert(5, row("New")),
+        lambda dev: dev.update(name="Other"),
+        lambda dev: dev.update(params=dev["params"][:100]),
+    ],
+    ids=["removed", "inserted", "replaced", "shrunk"],
+)
+def test_a_device_that_changes_between_pages_is_refused(change):
+    live = GroupLive(devices=["Big"], library={"Big": BIG})
+    _shift_after_first_page(live, [change])
+    with pytest.raises(ChainError, match="changed while they were read"):
+        chain.read_parameters(live.call, {"track": 0, "path": [0]})
+
+
+def test_a_parameter_count_that_differs_from_the_listing_is_refused():
+    live = GroupLive(devices=["Big"], library={"Big": BIG})
+    with pytest.raises(ChainError, match="changed since it was listed"):
+        chain.read_parameters(live.call, {"track": 0, "path": [0]}, expect=1099)
+
+
+@pytest.mark.parametrize("count", [255, 256, 257])
+def test_parameter_budget_at_last_partial_page(monkeypatch, count):
+    monkeypatch.setattr(chain, "MAX_PARAMETERS", 256)
+    live = GroupLive(devices=["Big"], library={"Big": BIG[:count]})
+    _, rows, more = chain.all_pages(live.call, {"track": 0, "path": [0]})
+    assert len(rows) == min(count, 256)
+    assert more == (count > 256)
+
+
+def test_a_device_past_the_parameter_budget_is_not_read(monkeypatch):
+    monkeypatch.setattr(chain, "MAX_PARAMETERS", 256)
+    live = GroupLive(devices=["Big"], library={"Big": BIG})
+    seen = _offsets(live)
+    with pytest.raises(ChainError, match="more than 256 parameters"):
+        chain.read_parameters(live.call, {"track": 0, "path": [0]})
+    assert seen == [0, 127, 254]
+
+
+def test_a_stage_whose_device_shifts_between_pages_writes_nothing():
+    live = GroupLive(library={"Big": BIG})
+    _shift_after_first_page(live, [lambda dev: dev["params"].pop(5)])
+    stage = {"device": "Big", "params": {"P3": "-3 dB"}}
+    out = build(live, chain.make_plan(live.call, [stage], 0, {}, None))
+    assert (out.status, out.stop_reason) == ("partial", "target_changed")
     assert live.writes == []

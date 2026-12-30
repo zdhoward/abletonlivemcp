@@ -24,12 +24,8 @@ def param_selector(track, p: AutoParam) -> dict:
         return sel
     index = p.parameter
     if isinstance(index, str):  # a name: resolve it on the device, like live_set_device_parameters
-        page = _call(
-            "device_parameters",
-            {"track": track, "path": list(p.device), "with_device": True, "omit_refs": True},
-        )
-        rows = page if isinstance(page, list) else page["parameters"]
-        cls = None if isinstance(page, list) else page["device"].get("class_name")
+        head, rows = chain.read_parameters(_call, {"track": track, "path": list(p.device)})
+        cls = (head or {}).get("class_name")
         index = chain.resolve_parameter(rows, index, cls)["index"]
     return {"kind": "param", "track": track, "path": p.device, "parameter": index}
 

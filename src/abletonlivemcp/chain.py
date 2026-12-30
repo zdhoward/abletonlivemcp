@@ -396,7 +396,78 @@ REF_BATCH = 64  # references per ref_issue / ref_check call
 # The Remote Script keeps 1024 references and drops the oldest, so reading a big plugin with one
 # reference per parameter would drop a group plan's own. Larger devices get them per write.
 REF_ROWS = 128
+# One reply holds at most 16384 JSON values (about 780 parameter rows), so parameters are always
+# read in pages of the Remote Script's own page size.
+PARAM_PAGE = 128
+MAX_PARAMETERS = 4096  # per device, across pages
 GROUP_READS = ("groups", "routing", "diagnostics")
+_ROW_IDENTITY = ("index", "name", "min", "max", "is_quantized")
+
+
+def parameter_pages(call, loc: dict, ask: dict | None = None):
+    """Yield (device header or None, new rows, more) for each page of one device's parameters.
+
+    `ask` is what the rows carry: nothing (the default, no references), ``{"ref_selectors":
+    [...]}`` (a reference on those rows only) or ``{}`` (a reference on every row of the first
+    page, none after it, so one read never issues more than PARAM_PAGE). Pages are separate
+    calls: each starts on the row the last one ended on, and a different row there, a different
+    header or a gap in the indexes raises ChainError. Stops with `more` still true at
+    MAX_PARAMETERS rows."""
+    ask = {"omit_refs": True} if ask is None else ask
+    device, last, seen = None, None, 0
+    while True:
+        offset = max(seen - 1, 0)
+        page = {**loc, **ask, "offset": offset, "limit": PARAM_PAGE, "with_device": True}
+        reply = call("device_parameters", page)
+        head, rows = (
+            (None, reply) if isinstance(reply, list) else (reply["device"], reply["parameters"])
+        )
+        more = len(rows) == PARAM_PAGE
+        steady = len(rows) <= PARAM_PAGE and all(
+            r.get("index", offset + k) == offset + k for k, r in enumerate(rows)
+        )
+        if seen:  # the first row repeats the previous page's last one
+            steady = steady and head == device and bool(rows) and _identity(rows[0]) == last
+            rows = rows[1:]
+        if not steady:
+            raise ChainError(
+                "the device's parameters changed while they were read; read it again "
+                "(nothing was set)"
+            )
+        if seen + len(rows) > MAX_PARAMETERS:
+            yield head, rows[: MAX_PARAMETERS - seen], True
+            return
+        device, seen = head, seen + len(rows)
+        if rows:
+            last = _identity(rows[-1])
+        if "ref_selectors" not in ask:
+            ask = {"omit_refs": True}
+        yield head, rows, more
+        if not more:
+            return
+
+
+def all_pages(call, loc: dict, ask: dict | None = None) -> tuple[dict | None, list[dict], bool]:
+    """(device header or None, the rows of every page, whether rows were left unread)."""
+    pages = list(parameter_pages(call, loc, ask))
+    return pages[-1][0], [r for _head, rows, _more in pages for r in rows], pages[-1][2]
+
+
+def _identity(row: dict) -> tuple:
+    return tuple(row.get(k) for k in _ROW_IDENTITY)
+
+
+def read_parameters(
+    call, loc: dict, ask: dict | None = None, expect: int | None = None
+) -> tuple[dict | None, list[dict]]:
+    """(device header or None, every parameter row) of one device; see parameter_pages.
+    `expect` is the parameter count a device list gave for it."""
+    device, rows, more = all_pages(call, loc, ask)
+    if more:
+        raise ChainError(f"this device has more than {MAX_PARAMETERS} parameters; not read")
+    if expect is not None and len(rows) != expect:
+        raise ChainError("the device's parameters changed since it was listed; read it again")
+    return device, rows
 
 
 class GroupPlan(BuildPlan):
@@ -918,8 +989,9 @@ def _run_stage(call, plan, i, ref, previous, sleep, clock, legacy):
         _kind, cname, devices, rows = read_target(call, t.track, path)
         if (not sub and cname != t.name) or list(devices) != layout:
             raise ChainError("the target no longer matches the loaded device")
-        large = rows[index].get("parameters", 0) > REF_ROWS
-        params = call("device_parameters", {**loc, "omit_refs": True} if large else loc)
+        count = rows[index].get("parameters")
+        large = (count or 0) > REF_ROWS
+        _head, params = read_parameters(call, loc, None if large else {}, count)
     except (ChainError, BridgeError, IndexError, KeyError) as exc:
         rec = receipt(
             "applied", "target_changed", operation=name, device_index=index, problems=(str(exc),)
@@ -1047,8 +1119,7 @@ def execute(call, plan: BuildPlan, ref: str, sleep=time.sleep, clock=time.monoto
 
 def _values(call, track, path) -> list:
     """Values only: without references, so comparing devices never drops the group's own."""
-    rows = call("device_parameters", {**_loc(track, path), "omit_refs": True})
-    return [r["value"] for r in rows]
+    return [r["value"] for r in read_parameters(call, _loc(track, path))[1]]
 
 
 def _execute_rack(call, plan: BuildPlan, ref, sleep, clock) -> BuildReceipt:
@@ -1124,7 +1195,7 @@ def _execute_rack(call, plan: BuildPlan, ref, sleep, clock) -> BuildReceipt:
         for j in range(n):
             if _values(call, t.track, inner + (j,)) != before[j]:
                 problems.append(f"{dev_names[j]}: parameter values changed by the move")
-        params = call("device_parameters", _loc(t.track, base + (0,)))
+        _head, params = read_parameters(call, _loc(t.track, base + (0,)), {})
     except (BridgeError, ChainError, KeyError, Refusal) as exc:
         return stage(i, "not_applied", "verify_failed", (str(exc),))
     if problems:

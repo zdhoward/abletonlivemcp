@@ -28,8 +28,7 @@ from . import devices_visibility as vis
 PARAMS_CONCISE = ("index", "name", "value", "display", "min", "max", "is_quantized", "items")
 DEVICES_CONCISE = ("index", "name", "class_name", "type", "on", "rack", "drum_rack", "chains")
 DEVICES_CONCISE += ("only_device_on",)
-PAGE = 128
-MAX_PAGES = 32  # a names filter reads at most 4096 parameters
+PAGE = chain.PARAM_PAGE
 MAX_NAMES = 64
 UNTRUSTED = "live_object_text_untrusted"
 ParamName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
@@ -104,36 +103,24 @@ def _flag_only_device_on(device: dict | None, rows: list[dict]) -> None:
 
 
 def all_params(track, path) -> tuple[dict | None, list[dict], bool]:
-    """Every parameter row (at most MAX_PAGES pages) and whether that was all of them."""
-    device, rows = _param_page(track, path, 0, PAGE)
-    size = len(rows)
-    for page in range(1, MAX_PAGES):
-        if size < PAGE:
-            break
-        _head, more = _param_page(track, path, page * PAGE, PAGE)
-        rows, size = rows + more, len(more)
-    return device, rows, size < PAGE
+    """Every parameter row (at most chain.MAX_PARAMETERS) and whether that was all of them."""
+    device, rows, more = chain.all_pages(_call, loc(track, path))
+    return device, _tidy(rows), not more
 
 
 def _named_params(track, path, names: list[str]) -> tuple[dict | None, list[dict], list[str]]:
-    """Every page (at most MAX_PAGES), filtered to the requested names (case-insensitive)."""
+    """Every page, filtered to the requested names (case-insensitive)."""
     wanted = {n.strip().casefold() for n in names}
     candidates = set(wanted)
-    device, found = None, []
-    for page in range(MAX_PAGES):
-        head, rows = _param_page(track, path, page * PAGE, PAGE)
-        if page == 0:
-            device = head
-            _flag_only_device_on(device, rows)
-            for (cls, role), (alias, _) in chain.CONTROL_ROLES.items():
-                if device and device.get("class_name") == cls and role in wanted:
-                    candidates.add(alias.casefold())
-        found += [r for r in rows if str(r.get("name", "")).strip().casefold() in candidates]
-        if len(rows) < PAGE:
-            break
-    else:  # budget spent with pages left: unsearched names are not "missing"
+    device, rows, complete = all_params(track, path)
+    _flag_only_device_on(device, rows[:PAGE])
+    for (cls, role), (alias, _) in chain.CONTROL_ROLES.items():
+        if device and device.get("class_name") == cls and role in wanted:
+            candidates.add(alias.casefold())
+    found = [r for r in rows if str(r.get("name", "")).strip().casefold() in candidates]
+    if not complete:  # budget spent with pages left: unsearched names are not "missing"
         raise Invalid(
-            f"'names' searches at most {MAX_PAGES * PAGE} parameters; this device has more, "
+            f"'names' searches at most {chain.MAX_PARAMETERS} parameters; this device has more, "
             "page with offset/limit instead"
         )
     seen = {str(r.get("name", "")).strip().casefold() for r in found}
@@ -176,11 +163,15 @@ def _param_page(track, path, offset: int, limit: int) -> tuple[dict | None, list
     device, rows = (
         (None, reply) if isinstance(reply, list) else (reply["device"], reply["parameters"])
     )
+    return device, _tidy(rows)
+
+
+def _tidy(rows: list[dict]) -> list[dict]:
     rows = [{k: v for k, v in r.items() if k != "ref"} for r in rows]
     for r in rows:
         if "display" in r:
             r["display"] = tidy_display(r["display"])
-    return device, rows
+    return rows
 
 
 def _target(value):
@@ -260,9 +251,9 @@ def live_set_device_parameters(
     selectors.extend(
         alias.lower() for (_, role), (alias, _) in chain.CONTROL_ROLES.items() if role in selectors
     )
-    page = _call("device_parameters", {**where, "with_device": True, "ref_selectors": selectors})
-    params = page if isinstance(page, list) else page["parameters"]
-    cls = None if isinstance(page, list) else page["device"].get("class_name")
+    # paged; only the named rows get a reference, so a large device evicts no one else's
+    head, params = chain.read_parameters(_call, where, {"ref_selectors": selectors})
+    cls = (head or {}).get("class_name")
     items, special, kinds = [], [], []
     for s in settings:
         if isinstance(s.parameter, int):
