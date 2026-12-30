@@ -313,6 +313,28 @@ def _resolve(params: list[dict], name: str) -> dict:
     raise ChainError(f"no unique parameter {name!r}; similar: {close}")
 
 
+# (device class, requested name) -> (other name a Live version gives that control, its unit).
+# Only pairs read from a real device belong here: Utility's trim is "Gain" on 12.2 and "Output"
+# on 12.4.17.
+CONTROL_ROLES = {("StereoGain", "gain"): ("Output", "db")}
+
+
+def resolve_parameter(params: list[dict], name: str, class_name: str | None = None) -> dict:
+    """The row for `name` on a device of class `class_name`. An exact name always wins. A known
+    role is used only when that name is absent and exactly one continuous control has the role's
+    name and unit; anything else raises like an unknown name."""
+    wanted = str(name).lower()
+    role = CONTROL_ROLES.get((class_name, wanted))
+    if role and not any(p["name"].lower() == wanted for p in params):
+        other, unit = role
+        hits = [p for p in params if p["name"].lower() == other.lower()]
+        if len(hits) == 1 and not hits[0]["is_quantized"]:
+            shown = parse_display(hits[0].get("display", ""))
+            if shown and shown[1] == unit:
+                return hits[0]
+    return _resolve(params, name)
+
+
 # ---- plans: what would be built, checked before anything loads -----------------------------
 
 ROOTS = ("audio_effects", "plugins")  # the proven route (empty regular audio track, load_item)
@@ -371,6 +393,9 @@ def _loc(track, path) -> dict:
 
 PAGE = 200  # track selectors per get_tracks call (the Remote Script's LIST_LIMIT)
 REF_BATCH = 64  # references per ref_issue / ref_check call
+# The Remote Script keeps 1024 references and drops the oldest, so reading a big plugin with one
+# reference per parameter would drop a group plan's own. Larger devices get them per write.
+REF_ROWS = 128
 GROUP_READS = ("groups", "routing", "diagnostics")
 
 
@@ -413,19 +438,34 @@ def _read_pages(call, include) -> tuple[dict, bool]:
 def read_tracks(call, include) -> dict:
     """Every track of the Set as one get_tracks reply; `include` must name "groups". Pages are
     separate calls, so a paged read is repeated and refused unless both show the same tracks in
-    the same groups."""
+    the same groups with the same routing (as far as `include` asks for it)."""
     call = checked(call)
     reply, paged = _read_pages(call, include)
     if paged:
-        again, _paged = _read_pages(call, ("groups",))
+        again, _paged = _read_pages(call, [n for n in GROUP_READS if n in include])
 
         def layout(r):
-            rows = [(t["track"], t["name"], t["kind"], t.get("group")) for t in r["tracks"]]
-            return r["generation"], rows
+            return r["generation"], [_path_row(t) for t in r["tracks"]]
 
         if layout(reply) != layout(again):
-            raise _moved("order, names or groups")
+            raise _moved("order, names, groups or routing")
     return reply
+
+
+def _path_row(r: dict) -> dict:
+    """What one track contributes to a signal path: identity, membership and routing."""
+    found = r.get("diagnostics") or {}
+    output = found.get("output") or {}
+    row = {"track": r["track"], "name": r["name"], "kind": r["kind"], "group": r.get("group")}
+    for side in ("input_routing", "output_routing"):
+        route = r.get(side) or {}
+        row[side] = [route.get("type"), route.get("channel")]
+    row["output"] = [output.get("state"), output.get("track")]
+    row["bypasses_group"] = any(i["code"] == "group_bypass" for i in found.get("issues", ()))
+    row["group_route_unknown"] = any(
+        i["code"] == "group_route_unknown" for i in found.get("issues", ())
+    )
+    return row
 
 
 def signal_path(rows: list[dict], group: int) -> list[dict]:
@@ -442,20 +482,8 @@ def signal_path(rows: list[dict], group: int) -> list[dict]:
             sel = by_sel.get(sel, {}).get("group")
         return False
 
-    out = []
-    for sel, r in by_sel.items():
-        found = r.get("diagnostics") or {}
-        output = found.get("output") or {}
-        if not inside(sel) and not inside(output.get("track")):
-            continue
-        row = {"track": sel, "name": r["name"], "kind": r["kind"], "group": r.get("group")}
-        for side in ("input_routing", "output_routing"):
-            route = r.get(side) or {}
-            row[side] = [route.get("type"), route.get("channel")]
-        row["output"] = [output.get("state"), output.get("track")]
-        row["bypasses_group"] = any(i["code"] == "group_bypass" for i in found.get("issues", ()))
-        out.append(row)
-    return out
+    path = [_path_row(r) for r in rows]
+    return [r for r in path if inside(r["track"]) or inside(r["output"][1])]
 
 
 def _guard_group(call, track, generation) -> dict:
@@ -887,29 +915,52 @@ def _run_stage(call, plan, i, ref, previous, sleep, clock, legacy):
     try:
         if isinstance(plan, GroupPlan):
             _verify_group(call, plan)
-        _kind, cname, devices, _rows = read_target(call, t.track, path)
+        _kind, cname, devices, rows = read_target(call, t.track, path)
         if (not sub and cname != t.name) or list(devices) != layout:
             raise ChainError("the target no longer matches the loaded device")
-        params = call("device_parameters", loc)
+        large = rows[index].get("parameters", 0) > REF_ROWS
+        params = call("device_parameters", {**loc, "omit_refs": True} if large else loc)
     except (ChainError, BridgeError, IndexError, KeyError) as exc:
         rec = receipt(
             "applied", "target_changed", operation=name, device_index=index, problems=(str(exc),)
         )
         return rec, "target_changed"
-    return _apply_params(call, receipt, loc, params, st.params.items(), name, index)
+    return _apply_params(call, receipt, loc, params, st.params.items(), name, index, devices[index])
 
 
-def _apply_params(call, receipt, loc, params, wanted_items, name, index):
+def _with_refs(call, loc, wanted: list[tuple[dict, object]]) -> list[tuple[dict, object]]:
+    """`wanted` with a reference on every row; rows read without one get exactly one each."""
+    bare = [q for q, _value in wanted if "ref" not in q]
+    refs = {}
+    for batch in _chunks(bare, REF_BATCH):
+        targets = [{"kind": "param", **loc, "parameter": q["index"]} for q in batch]
+        issued = call("ref_issue", {"targets": targets})["refs"]
+        for q, r in zip(batch, issued, strict=True):
+            if r["name"] != q["name"]:
+                raise ChainError(f"{q['name']!r} is now {r['name']!r}; nothing was set")
+            refs[q["index"]] = r["ref"]
+    return [(q if "ref" in q else {**q, "ref": refs[q["index"]]}, v) for q, v in wanted]
+
+
+def _apply_params(call, receipt, loc, params, wanted_items, name, index, class_name=None):
     wanted, problems = [], []
     for pname, value in wanted_items:
         try:
-            q = params[pname] if isinstance(pname, int) else _resolve(params, pname)
+            if isinstance(pname, int):
+                q = params[pname]
+            else:
+                q = resolve_parameter(params, pname, class_name)
             if not q.get("is_enabled", True):
                 raise ChainError(
                     f"{q['name']!r} is disabled or controlled elsewhere; not overriding"
                 )
             wanted.append((q, value))
         except (ChainError, IndexError) as exc:
+            problems.append(str(exc))
+    if wanted and not problems:
+        try:
+            wanted = _with_refs(call, loc, wanted)
+        except (ChainError, BridgeError) as exc:  # only references were asked for
             problems.append(str(exc))
     done: list[dict] = []
     reason = None
@@ -995,7 +1046,9 @@ def execute(call, plan: BuildPlan, ref: str, sleep=time.sleep, clock=time.monoto
 
 
 def _values(call, track, path) -> list:
-    return [r["value"] for r in call("device_parameters", _loc(track, path))]
+    """Values only: without references, so comparing devices never drops the group's own."""
+    rows = call("device_parameters", {**_loc(track, path), "omit_refs": True})
+    return [r["value"] for r in rows]
 
 
 def _execute_rack(call, plan: BuildPlan, ref, sleep, clock) -> BuildReceipt:

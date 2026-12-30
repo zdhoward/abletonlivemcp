@@ -7,19 +7,32 @@ import struct
 import threading
 import time
 
-from .audio_analysis import check_rate
+from .audio_analysis import BANDS, check_rate, db
 from .errors import Invalid
 from .max_device import PORT
 
 MAX_PREROLL = 2.0  # seconds, the length of the tap's ring buffer
 QUIET = 0.3  # seconds without new audio before a capture counts as over
+DRAIN = 5.0  # most seconds to spend on queued audio, however steadily it arrives
+
+
+HOST_FLAGS = 26  # plugsync~ validity bits the tap needs
+POSITION_WRAP = 2**23  # tap.js wraps its frame position here
+LEVEL_FIELDS = 24
+REBUILD = (
+    "Build a new copy with python -m abletonlivemcp.max_device <empty folder>, then replace "
+    "the loaded device"
+)
 
 
 def decode(packet):
-    """Only the three flat OSC messages emitted by tap.js. Max may encode ints as floats."""
+    """Return (kind, identity, values) for the flat OSC messages emitted by tap.js.
+    Max may encode ints as floats."""
     try:
         split = packet.index(b"\0")
         address = packet[:split]
+        if address in (b"/almcp/idle", b"/almcp/audio", b"/almcp/error"):
+            raise Invalid(f"This MCP Tap is outdated and needs a rebuild. {REBUILD}")
         start = (split + 4) & ~3
         end = packet.index(b"\0", start)
         types = packet[start:end]
@@ -29,13 +42,84 @@ def decode(packet):
         n = len(values)
         if not all(map(math.isfinite, values)):
             raise ValueError
-        if address == b"/almcp/idle" and n == 2:
-            return values, None
-        if address == b"/almcp/audio" and 7 <= n <= 517 and n % 2:
-            return values[:2], values[2:]
+        identity, rest = values[:2], values[2:]
+        if address == b"/almcp/2/idle" and n == 3:
+            return "idle", identity, rest
+        if address == b"/almcp/2/audio" and 10 <= n <= 520 and n % 2 == 0:
+            return "audio", identity, rest
+        if address == b"/almcp/2/levels" and n == LEVEL_FIELDS:
+            return "levels", identity, rest
+        if address == b"/almcp/2/error" and n == 5:
+            raw, beat, flags = rest
+            raise Invalid(
+                f"Live gave MCP Tap unusable timing: tempo field {raw:g} at {identity[1]:g} Hz, "
+                f"PPQ {beat:g}, flags {int(flags)} (needs {HOST_FLAGS})"
+            )
+    except Invalid:
+        raise  # Invalid is a ValueError. Keep its explanation
     except (ValueError, struct.error):
         pass
-    raise Invalid("Invalid MCP Tap packet or missing host timing")
+    raise Invalid("Invalid MCP Tap packet")
+
+
+def tempo_unit(raw, rate):
+    """Name the unit of plugsync~'s tempo outlet. The two ranges never overlap."""
+    if 20 <= raw <= 999:
+        return "bpm"
+    if 60 * rate / 1000 <= raw <= 60 * rate / 19.9:
+        return "samples_per_beat"
+    return "unusable"
+
+
+class Timing:
+    """Compare what the host claims about tempo with how far PPQ moves per recorded frame."""
+
+    def __init__(self, rate):
+        self.rate = rate
+        self.first = self.last = None
+        self.issues = []
+
+    def issue(self, name):
+        if name not in self.issues:
+            self.issues.append(name)
+
+    def add(self, frame, beat, spb, raw, flags, buffer_rate):
+        if self.first is None:
+            self.first = (frame, beat)
+            self.spb, self.raw = spb, raw
+            self.flags, self.buffer_rate = int(flags), int(buffer_rate)
+        self.last = (frame, beat)
+        if int(flags) & HOST_FLAGS != HOST_FLAGS:
+            self.issue("host_flags_incomplete")
+        if tempo_unit(raw, self.rate) == "unusable":
+            self.issue("tempo_unusable")
+        if abs(raw - self.raw) > abs(self.raw) * 0.0001:
+            self.issue("tempo_changed")
+
+    def report(self):
+        """Call once, when the window is complete."""
+        frames = self.last[0] - self.first[0]
+        beats = self.last[1] - self.first[1]
+        measured = None
+        if frames > 0 and beats > 0:
+            measured = 60 * self.rate * beats / frames
+            # Poll jitter at both ends limits how precisely a short window can measure tempo.
+            tolerance = 0.005 + 0.07 * self.rate / frames
+            if self.spb > 0 and abs(measured * self.spb / (60 * self.rate) - 1) > tolerance:
+                self.issue("ppq_disagrees_with_tempo")
+        else:
+            self.issue("ppq_not_advancing")
+        return {
+            "tempo_field": round(self.raw, 4),
+            "tempo_unit": tempo_unit(self.raw, self.rate),
+            "samples_per_beat": round(self.spb, 3) or None,
+            "measured_bpm": round(measured, 3) if measured else None,
+            "ppq": [round(self.first[1], 4), round(self.last[1], 4)],
+            "flags": self.flags,
+            "dsp_rate": self.rate,
+            "buffer_rate": self.buffer_rate,
+            "issues": self.issues,
+        }
 
 
 class Window:
@@ -52,22 +136,32 @@ class Window:
         self.sequence = 0
         self.first = None
         self.drift = 0.0
+        self.timing = Timing(self.rate)
 
     def receive(self, packet):
         import numpy as np
 
         if self.count == len(self.data):
             return  # nothing sent after the section can change it
-        identity, chunk = decode(packet)
+        kind, identity, values = decode(packet)
         if identity != self.identity:
             raise Invalid("Multiple taps or rate changed. Enable exactly one MCP Tap")
-        if chunk is None:
+        if kind == "levels":
+            raise Invalid("MCP Tap is sending metrics. Turn its Metrics Only switch off")
+        if kind == "idle":
             if self.sequence:
                 raise Invalid("Tap stopped before the section ended")
             return
-        seq, beat, spb, *audio = chunk
-        if seq != self.sequence or abs(spb - self.spb) > self.spb * 0.0001:
-            raise Invalid("Tap packet gap, reordered samples or tempo change")
+        seq, beat, spb, raw, flags, buffer_rate, *audio = values
+        if seq != self.sequence:
+            raise Invalid(
+                f"Tap packet gap or reordering: expected packet {self.sequence}, received {seq:g}"
+            )
+        if abs(spb - self.spb) > self.spb * 0.0001:
+            raise Invalid(
+                f"Tap tempo differs from the expected {60 * self.rate / self.spb:.3f} BPM: "
+                f"{spb:g} samples per beat at {self.rate} Hz, tempo field {raw:g}"
+            )
         self.sequence += 1
         if self.first is None:
             self.first = beat
@@ -82,8 +176,12 @@ class Window:
             self.frames = 0
         drift = abs((beat - self.first) * self.spb - self.frames) / self.rate
         if drift > 0.035:
-            raise Invalid("Tap clock drift exceeded 35 ms")
+            raise Invalid(
+                f"Tap clock drift exceeded 35 ms at beat {beat:g} ({1000 * drift:.1f} ms). "
+                "Check for a loop, a jump or a tempo change"
+            )
         self.drift = max(self.drift, drift)
+        self.timing.add(self.frames, beat, spb, raw, flags, buffer_rate)
         skip = max(0, self.offset - self.frames)
         self.frames += len(audio) // 2
         samples = np.asarray(audio, dtype="float32").reshape(-1, 2)[skip:]
@@ -124,6 +222,7 @@ class Window:
                 "instance": self.identity[0],
                 "first_packet_beat": self.first,
                 "max_clock_drift_ms": round(1000 * self.drift, 3),
+                "timing": self.timing.report(),
                 "operation": operation["operation"],
                 "meters": result["measurement"],
                 "restored": result.get("restored"),
@@ -162,13 +261,19 @@ class Receiver(threading.Thread):
                 return
 
     def settle(self):
-        """Wait for queued audio for as long as it keeps arriving. Each packet advances the
-        window, so this ends."""
+        """Wait for queued audio while it keeps arriving, up to DRAIN seconds in total."""
         seen, quiet = self.window.sequence, time.monotonic() + QUIET
+        limit = time.monotonic() + DRAIN
         while self.is_alive() and self.window.count < len(self.window.data):
             if self.window.sequence != seen:
                 seen, quiet = self.window.sequence, time.monotonic() + QUIET
             elif time.monotonic() >= quiet:
+                return
+            if time.monotonic() >= limit:
+                self.failure = Invalid(
+                    f"Tap audio still incomplete after a {DRAIN:g} s drain "
+                    f"({self.window.count} of {len(self.window.data)} frames)"
+                )
                 return
             time.sleep(0.005)
 
@@ -179,10 +284,12 @@ def listen(sock, call, session, start, end):
     identity = None
     while time.monotonic() < deadline:
         try:
-            source, chunk = decode(sock.recv(4096))
+            kind, source, values = decode(sock.recv(4096))
         except TimeoutError:
             continue
-        if chunk is not None or (identity and source != identity):
+        if kind == "idle" and values[0]:
+            raise Invalid("Turn the tap's Metrics Only switch off to analyze a section")
+        if kind != "idle" or (identity and source != identity):
             raise Invalid("Stop playback and enable only one MCP Tap")
         if identity is None:
             identity = source
@@ -237,13 +344,22 @@ def streaming_window(sock, seconds):
         except TimeoutError as exc:
             raise Invalid("No active MCP Tap stream") from exc
         if window is None:
-            identity, chunk = decode(packet)
-            if not chunk:
+            kind, identity, values = decode(packet)
+            if kind == "idle":
                 raise Invalid("MCP Tap is idle. Start playback or use live_analyze_section")
-            seq, beat, spb = chunk[:3]
+            if kind == "levels":
+                raise Invalid(
+                    "MCP Tap is sending metrics. Pass metrics_only=true or turn its "
+                    "Metrics Only switch off"
+                )
+            seq, beat, spb, raw = values[:4]
             rate = identity[1]
-            if not (32000 <= rate <= 192000 and rate * 0.05 <= spb <= rate * 6):
-                raise Invalid("Invalid sample rate or tempo")
+            check_rate(rate)
+            if tempo_unit(spb, rate) != "samples_per_beat":
+                raise Invalid(
+                    f"Invalid tap tempo: {spb:g} samples per beat at {rate:g} Hz, "
+                    f"tempo field {raw:g}"
+                )
             window = Window(identity, beat, beat + seconds * rate / spb, rate * 60 / spb)
             window.sequence = seq
         window.receive(packet)
@@ -256,8 +372,127 @@ def streaming_window(sock, seconds):
                     "instance": window.identity[0],
                     "first_packet_beat": window.first,
                     "max_clock_drift_ms": round(1000 * window.drift, 3),
+                    "timing": window.timing.report(),
                 },
             )
+    raise Invalid("MCP Tap timed out")
+
+
+class Levels:
+    """Add up measurements made in Max, counting every recorded frame at most once."""
+
+    def __init__(self, identity, seconds):
+        self.identity = identity
+        self.rate = int(identity[1])
+        check_rate(self.rate)
+        self.target = round(seconds * self.rate)
+        self.timing = Timing(self.rate)
+        self.position = None  # stream position expected next
+        self.elapsed = self.frames = self.missing = self.duplicates = 0
+        self.peaks = [0.0, 0.0]
+        self.sums = [0.0, 0.0, 0.0]  # left squared, right squared, left times right
+        self.blocks = 0
+        self.moment = 0.0
+        self.bands = [0.0] * (len(BANDS) - 1)
+
+    def receive(self, values):
+        seq, beat, spb, raw, flags, buffer_rate, position, frames, *stats = values
+        left, right, ll, rr, lr, blocks, moment, *bands = stats
+        if (
+            not 0 < frames < POSITION_WRAP
+            or not 0 <= position < POSITION_WRAP
+            or not (0 <= left <= 100 and 0 <= right <= 100)
+            or min(ll, rr, blocks, moment, *bands) < 0
+        ):
+            raise Invalid("Invalid MCP Tap levels")
+        if self.position is not None:
+            if seq == 0 and position == 0:
+                raise Invalid("MCP Tap restarted during the measurement. Retry")
+            gap = int(position - self.position) % POSITION_WRAP
+            if gap >= POSITION_WRAP // 2:
+                self.duplicates += 1
+                return
+            if gap:
+                self.missing += gap
+                self.elapsed += gap
+                self.timing.issue("sequence_gap")
+        frames = int(frames)
+        self.position = (int(position) + frames) % POSITION_WRAP
+        self.elapsed += frames
+        self.frames += frames
+        self.timing.add(self.elapsed, beat, spb, raw, flags, buffer_rate)
+        self.peaks = [max(self.peaks[0], left), max(self.peaks[1], right)]
+        self.sums = [a + b for a, b in zip(self.sums, (ll, rr, lr), strict=True)]
+        self.blocks += int(blocks)
+        self.moment += moment
+        self.bands = [a + b for a, b in zip(self.bands, bands, strict=True)]
+
+    def metrics(self):
+        ll, rr, lr = self.sums
+        power = (ll + rr) / (2 * self.frames)
+        peak = max(self.peaks)
+        norm = math.sqrt(ll * rr)
+        mono = (ll + rr + 2 * lr) / (4 * self.frames) / power if power else 0
+        total = sum(self.bands)
+        return {
+            "sample_peak_dbfs": db(peak**2),
+            "rms_dbfs": db(power),
+            "crest_db": db(peak**2 / power) if power else None,
+            "channel_peak_dbfs": [db(p**2) for p in self.peaks],
+            "channel_rms_dbfs": [db(ll / self.frames), db(rr / self.frames)],
+            "correlation": round(max(-1.0, min(1.0, lr / norm)), 4) if norm else None,
+            # Single-precision sums cannot resolve a mono fold below about -60 dB.
+            "mono_change_db": db(mono) if mono > 1e-6 else None,
+            "spectral_centroid_hz": round(self.moment / total, 1) if total else None,
+            "bands_dbfs": {
+                f"{a}-{b}": db(level / self.blocks) if self.blocks else None
+                for a, b, level in zip(BANDS, BANDS[1:], self.bands, strict=False)
+            },
+        }
+
+
+def metrics_window(sock, seconds):
+    """Join a playing tap in Metrics Only mode. No audio crosses the socket."""
+    sock.settimeout(0.25)
+    started = time.time()
+    deadline = time.monotonic() + seconds + 3
+    levels = None
+    while time.monotonic() < deadline:
+        try:
+            kind, identity, values = decode(sock.recv(4096))
+        except TimeoutError as exc:
+            raise Invalid("No active MCP Tap stream") from exc
+        if kind == "audio":
+            raise Invalid("Turn the tap's Metrics Only switch on for metrics_only")
+        if kind == "idle":
+            if levels:
+                raise Invalid("Tap stopped before the measurement ended")
+            raise Invalid("MCP Tap is idle. Start playback before measuring")
+        if levels is None:
+            levels = Levels(identity, seconds)
+        elif identity != levels.identity:
+            raise Invalid("Multiple taps or rate changed. Enable exactly one MCP Tap")
+        levels.receive(values)
+        if levels.elapsed >= levels.target:
+            return {
+                "mode": "max_metrics",
+                "source": {
+                    "tap": "MCP Tap, measured in Max, ongoing playback, position not matched",
+                    "instance": identity[0],
+                    "coverage": {
+                        "distinct_frames": levels.frames,
+                        "missing_frames": levels.missing,
+                        "duplicates": levels.duplicates,
+                        "spectral_blocks": levels.blocks,
+                        "complete": not levels.missing,
+                    },
+                    "timing": levels.timing.report(),
+                },
+                "seconds": round(levels.frames / levels.rate, 4),
+                "rate": levels.rate,
+                "started_unix": started,
+                "metrics": levels.metrics(),
+            }
     raise Invalid("MCP Tap timed out")
 
 
@@ -266,6 +501,21 @@ def _receive(fn, *args):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024 * 1024)
         sock.bind(("127.0.0.1", PORT))
         return fn(sock, *args)
+
+
+def capture_metrics(seconds):
+    """Needs neither the audio extra nor a snapshot. Shares the one-measurement lock."""
+    from .audio_analysis import _lock
+
+    require_tap()
+    if not _lock.acquire(blocking=False):
+        raise Invalid("An audio measurement is already in progress")
+    try:
+        return _receive(metrics_window, seconds)
+    except OSError as exc:
+        raise Invalid(f"Cannot listen for MCP Tap on local port {PORT}. Is it in use?") from exc
+    finally:
+        _lock.release()
 
 
 def capture_playing(seconds, reference):

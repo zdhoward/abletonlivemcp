@@ -8,6 +8,7 @@ import json
 import pytest
 
 import test_devices_v2 as fakes
+from AbletonLiveMCP import devices_placement
 from abletonlivemcp import server
 from abletonlivemcp.tools import devices as device_tools
 from abletonlivemcp.tools import devices_advanced as extras_tools
@@ -237,6 +238,61 @@ def test_refused_group_load_does_not_blame_later_changes(env):
     op = _group_load(d)
     d.operations.tick(), d.operations.tick()
     assert _record(d, op)["state"] == "ready"
+
+
+def test_a_large_set_still_watches_rack_chains(env):
+    song, app, d = env
+    _group(song)
+    song.tracks += [fakes.T(f"T{i}") for i in range(200)]
+    _rack, inner = fakes.with_rack(song)
+    app.browser.hook = lambda item: inner.devices.append(D(item.name))
+    op = _group_load(d)
+    d.operations.tick()
+    rec = _record(d, op)
+    assert rec["reason"] == "landed_outside_target"
+    assert rec["result"]["observed"][0]["path"] == [0, 0]
+    assert "placement_check" not in rec["result"]
+
+
+def test_a_loaded_rack_does_not_use_up_the_chain_limit(env, monkeypatch):
+    song, app, d = env
+    monkeypatch.setattr(devices_placement, "MAX_CHAINS", 2)
+    group = _group(song)
+    fakes.with_rack(song)
+    rack = D("Reverb", chains=[Ch("A"), Ch("B"), Ch("C")])
+    app.browser.hook = lambda item: group.devices.append(rack)
+    op = _group_load(d)
+    d.operations.tick(), d.operations.tick()
+    rec = _record(d, op)
+    assert rec["state"] == "ready" and "placement_check" not in rec["result"]
+
+
+def test_chains_past_the_limit_are_reported_as_unchecked(env, monkeypatch):
+    song, app, d = env
+    monkeypatch.setattr(devices_placement, "MAX_CHAINS", 1)
+    group = _group(song)
+    fakes.with_rack(song), fakes.with_rack(song)
+    app.browser.hook = lambda item: group.devices.append(D(item.name))
+    op = _group_load(d)
+    d.operations.tick(), d.operations.tick()
+    rec = _record(d, op)
+    assert rec["state"] == "ready"
+    assert rec["result"]["placement_check"] == {"complete": False, "chain_limit": 1}
+
+
+@pytest.mark.parametrize("ending", ["ambiguous", "timeout"])
+def test_an_unknown_group_load_closes_the_capability_without_a_poll(env, ending):
+    song, app, d = env
+    group = _group(song)
+    extra = [D("A"), D("B")] if ending == "ambiguous" else []
+    app.browser.hook = lambda item: group.devices.extend(extra)
+    op = _group_load(d)
+    if ending == "timeout":
+        d.operations.prior(op["operation"]).deadline = 0
+    d.operations.tick()
+    caps = d("device_capabilities", {"names": ["load.group"]})  # no operation read before this
+    assert caps["load.group"]["state"] == "quarantined"
+    assert _record(d, op)["state"] == "unknown"
 
 
 # ---- plugin visibility -----------------------------------------------------------------------

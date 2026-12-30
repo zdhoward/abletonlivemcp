@@ -11,16 +11,20 @@ are read back. A step that raised or a readback that does not show the prior sta
 task ``unknown`` (``cleanup_failed``), never ready, and the recording exclusion stays until a
 fresh readback shows the prior state (or the Set changes).
 
+Playback starts from Live's launch position (``Song.start_time``), not the playhead. When the two
+differ, a recording from a stopped transport first moves the launch position to the playhead and
+switches on only after a later tick has read both there; a first playing beat elsewhere ends it at
+once (``wrong_start``). The launch position is put back afterwards unless the user changed it.
+
 ``Song.trigger_session_record`` is deliberately not exposed: a second trigger stops a running
 recording, its start waits for launch quantization (so a beat count cannot bound it) and it
 creates clips in whichever slot is selected. The bounded ``session_record`` switch covers the
 same Session recording with a guard, an operation and a cleanup finalizer.
 """
 
-import time
-
 from .core import Invalid
 from .dom_common import WRITE, Refused, _number, require
+from .dom_meter import launch_position
 
 CAPABILITIES = {
     "record.session": ("unverified", "P-18 unrun: Song.session_record"),
@@ -37,6 +41,9 @@ SWITCHES = {
 }
 MAX_SECONDS = 8.0
 TASK_SLACK = 1.5
+EPS = 1e-3
+LAUNCH_WAIT = 1.0  # for the launch position to read back, before and after the recording
+START_SLACK = 1.0  # seconds of playback the first beat may be ahead of the elapsed time
 
 
 def _state(song):
@@ -56,7 +63,7 @@ def _attempt(name, fn):
         return {"step": name, "ok": False, "error": type(exc).__name__}
 
 
-def _bounded(ctx, key, attribute, length):
+def _bounded(ctx, params, key, attribute, length):
     """Switch ``attribute`` on for ``length`` beats, then restore; returns the task snapshot."""
     song = ctx.song
     seconds = float(length) * 60.0 / float(song.tempo)
@@ -66,8 +73,6 @@ def _bounded(ctx, key, attribute, length):
         )
     # One bounded recording at a time: a second one would snapshot the first one's switches as
     # "before" and restore them to on after the first had turned them off.
-    if ctx.operations.blocking_task("meter_range") is not None:
-        raise Refused("transport_busy", "A meter range is using the transport")
     active = ctx.operations.blocking_task("record:")
     if active is not None:
         raise Refused(
@@ -75,12 +80,66 @@ def _bounded(ctx, key, attribute, length):
             f"a bounded recording is still running or its cleanup is unconfirmed (operation "
             f"{active}); poll it, and turn the switch off / stop the transport if it stays on",
         )
+    ctx.operations.check_transport()
     before = {"was_playing": song.is_playing, attribute: getattr(song, attribute)}
     start = song.current_song_time
-    started = time.monotonic()
+    now = ctx.operations.now
+    launch_was = None if before["was_playing"] else launch_position(song)
+    aligned = launch_was is None or abs(launch_was - start) <= EPS
+    st = {"began": None, "played": False, "moved": False, "deadline": now() + LAUNCH_WAIT}
+    st["out"] = None  # the result, while the launch position is on its way back
+
+    def begin():
+        """The recording itself; from here on the switch and transport are ours to restore."""
+        st["began"] = now()
+        setattr(song, attribute, True)
+        if not song.is_playing:
+            song.start_playing()
+
+    def send_launch_back():
+        """Write the launch position back unless the user set another; its report row."""
+        row = {"was": launch_was, "at": launch_position(song), "state": "restored"}
+        if row["at"] is not None and all(abs(row["at"] - b) > EPS for b in (start, launch_was)):
+            row["state"] = "left_to_user"
+        elif row["at"] is None or abs(row["at"] - launch_was) > EPS:
+            try:
+                song.start_time = launch_was
+            except Exception as exc:  # noqa: BLE001 - reported, tried again on the next tick
+                row["error"] = type(exc).__name__
+            row["at"] = launch_position(song)
+            if row["at"] is None or abs(row["at"] - launch_was) > EPS:
+                row["state"] = "not_restored"
+        return row
+
+    def settle():
+        """One tick of the launch position's return, then the result."""
+        row = st["out"]["launch_position"] = send_launch_back()
+        if row["state"] == "not_restored":
+            if now() < st["deadline"]:
+                return None
+            st["out"]["status"] = "cleanup_failed"
+        return st["out"]
+
+    def close(out):
+        """End with ``out``; the launch position gets a few ticks to read back."""
+        if not st["moved"]:
+            return out
+        st["out"], st["deadline"] = out, now() + LAUNCH_WAIT
+        return settle()
+
+    def finalize():
+        """Timeout, step error or disconnect: everything back in one go."""
+        out = st["out"] if st["out"] is not None else restore() if st["began"] is not None else {}
+        if st["moved"]:
+            out["launch_position"] = send_launch_back()
+            if out["launch_position"]["state"] == "not_restored":
+                out["status"] = "cleanup_failed"
+        return out
 
     def unrestored():
         """Readback: the switch and play state are not back where this call found them."""
+        if st["began"] is None:
+            return False
         if getattr(song, attribute) != before[attribute]:
             return True
         return not before["was_playing"] and bool(song.is_playing)
@@ -89,7 +148,8 @@ def _bounded(ctx, key, attribute, length):
         # Independent steps: a failing switch restore must never skip stopping the transport.
         steps = [(attribute, lambda: setattr(song, attribute, before[attribute]))]
         if not before["was_playing"]:
-            steps.append(("stop_playing", song.stop_playing))
+            # Already stopped by the user: another stop could move the playhead.
+            steps.append(("stop_playing", lambda: song.is_playing and song.stop_playing()))
         cleanup = [_attempt(name, fn) for name, fn in steps]
         readback = {}
         for key, read in (
@@ -117,22 +177,76 @@ def _bounded(ctx, key, attribute, length):
             out["status"] = "cleanup_failed"  # unknown, and the exclusion stays (hold)
         return out
 
+    def rejected(code, message):
+        return {"status": "not_applied", "rejected": {"code": code, "message": message}}
+
+    def arm():
+        """Before the recording: wait for both positions, then switch on."""
+        at, launch = float(song.current_song_time), launch_position(song)
+        if song.is_playing or getattr(song, attribute) != before[attribute]:
+            return close(rejected("transport_changed", "playback or recording was changed"))
+        if abs(at - start) > EPS:
+            return close(rejected("playhead_moved", f"the playhead was moved to beat {at:g}"))
+        if launch is None or abs(launch - start) > EPS:
+            if now() < st["deadline"]:
+                return None
+            return close(
+                rejected("wrong_launch_position", f"Live would not record from beat {start:g}")
+            )
+        try:
+            ctx.safety.check_policy("record", params)
+        except Refused as exc:  # the write policy changed since the call
+            return close(rejected(f"refused:{exc.code}", exc.message))
+        begin()
+        return None
+
+    def wrong_start(at):
+        """The first playing beat is not where the recording was meant to start."""
+        if launch_was is None:
+            return False
+        most = start + (now() - st["began"] + START_SLACK) * float(song.tempo) / 60.0
+        places = [at, at + float(song.loop_length)] if song.loop else [at]
+        return not any(start - EPS <= place <= most for place in places)
+
     def step():
-        done = song.current_song_time - start >= length
-        if done or time.monotonic() - started >= seconds + 0.5:
-            return restore()
+        if st["out"] is not None:
+            return settle()
+        if st["began"] is None:
+            return arm()
+        at, playing = float(song.current_song_time), bool(song.is_playing)
+        if playing and not st["played"] and not getattr(song, "is_counting_in", False):
+            if wrong_start(at):
+                out = restore()
+                out["rejected"] = {
+                    "code": "wrong_start",
+                    "message": f"recording started at beat {at:g}, not {start:g}",
+                }
+                if "status" not in out:  # something may have been recorded there
+                    out.update(status="unknown", code="wrong_start")
+                return close(out)
+            st["played"] = True
+        stopped = st["played"] and not playing  # by the user: nothing more to wait for
+        if stopped or at - start >= length or now() - st["began"] >= seconds + 0.5:
+            return close(restore())
         return None
 
     # The task exists before the first write: a full ring refuses with nothing applied, and a
     # failing write below still leaves the restore step scheduled.
-    # restore is also the finalizer: a late tick (timeout), a step error or a script disconnect
-    # still turns recording off and stops a transport this call started.
+    # The finalizer: a late tick (timeout), a step error or a script disconnect still turns
+    # recording off and stops a transport this call started.
     task = ctx.operations.start_task(
-        f"record:{key}", step, timeout=seconds + TASK_SLACK, finalize=restore, hold=unrestored
+        f"record:{key}",
+        step,
+        timeout=seconds + TASK_SLACK + (0.0 if aligned else 2 * LAUNCH_WAIT),
+        finalize=finalize,
+        hold=unrestored,
+        limit=MAX_SECONDS + TASK_SLACK + 2 * LAUNCH_WAIT,
     )
-    setattr(song, attribute, True)
-    if not song.is_playing:
-        song.start_playing()
+    if aligned:
+        begin()
+    else:
+        st["moved"] = True
+        song.start_time = start
     return {"operation": task}
 
 
@@ -147,7 +261,7 @@ def record(ctx, p, _t):
         state = require(ctx, capability, ((song, attribute),))
         if value:
             length = _number(p.get("length"), "length", 0.0, exclusive=True)
-            out = _bounded(ctx, action, attribute, length)
+            out = _bounded(ctx, dict(p), action, attribute, length)
         else:
             setattr(song, attribute, False)
             out = {}
@@ -158,6 +272,8 @@ def record(ctx, p, _t):
             raise Invalid("'destination' must be 0 (auto), 1 (session) or 2 (arrangement)")
         if not getattr(song, "can_capture_midi", False):
             raise Refused("nothing_to_capture", "Live has no recent MIDI input to capture")
+        # Capturing into a stopped Set can set the tempo and start playback.
+        ctx.operations.check_transport(recording=True)
         song.capture_midi(destination)
         out = {}
     elif action == "capture_and_insert_scene":

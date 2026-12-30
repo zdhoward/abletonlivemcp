@@ -139,6 +139,7 @@ Backup/
 !/tests/test_seed_group.py
 !/tests/test_section.py
 !/tests/test_mix_workflows.py
+!/tests/test_build_controls.py
 !/tests/test_vital.py
 !/tests/tool_surface/synth.json
 !/tests/tool_surface/workflows.json

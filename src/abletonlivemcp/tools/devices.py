@@ -117,13 +117,17 @@ def all_params(track, path) -> tuple[dict | None, list[dict], bool]:
 def _named_params(track, path, names: list[str]) -> tuple[dict | None, list[dict], list[str]]:
     """Every page (at most MAX_PAGES), filtered to the requested names (case-insensitive)."""
     wanted = {n.strip().casefold() for n in names}
+    candidates = set(wanted)
     device, found = None, []
     for page in range(MAX_PAGES):
         head, rows = _param_page(track, path, page * PAGE, PAGE)
         if page == 0:
             device = head
             _flag_only_device_on(device, rows)
-        found += [r for r in rows if str(r.get("name", "")).strip().casefold() in wanted]
+            for (cls, role), (alias, _) in chain.CONTROL_ROLES.items():
+                if device and device.get("class_name") == cls and role in wanted:
+                    candidates.add(alias.casefold())
+        found += [r for r in rows if str(r.get("name", "")).strip().casefold() in candidates]
         if len(rows) < PAGE:
             break
     else:  # budget spent with pages left: unsearched names are not "missing"
@@ -132,6 +136,17 @@ def _named_params(track, path, names: list[str]) -> tuple[dict | None, list[dict
             "page with offset/limit instead"
         )
     seen = {str(r.get("name", "")).strip().casefold() for r in found}
+    cls = (device or {}).get("class_name")
+    for name in wanted - seen:
+        if (cls, name) not in chain.CONTROL_ROLES:
+            continue
+        try:
+            row = chain.resolve_parameter(found, name, cls)
+        except chain.ChainError:
+            continue
+        wanted.add(row["name"].casefold())
+        seen.add(name)
+    found = [r for r in found if str(r.get("name", "")).strip().casefold() in wanted]
     missing = [n for n in dict.fromkeys(names) if n.strip().casefold() not in seen]
     return device, found, missing
 
@@ -182,6 +197,39 @@ def _special_rows(rows: list[dict], kinds: list[str]) -> list[dict]:
 _restores: OrderedDict[str, tuple[dict, list[dict]]] = OrderedDict()
 
 
+def _restore_parameters(token, writes):
+    """Return the same MCP result shape for edits and restores, including older bridges."""
+    reply = _call("restore_device_parameters", {"writes": writes})
+    _restores.pop(token, None)
+    rows = []
+    problems = []
+    for item, row in zip(writes, reply["results"], strict=False):
+        exact = row["exact"]
+        if not exact:
+            problems.append(f"{row['name']}: restored value differs from original")
+        rows.append(
+            {
+                "name": row["name"],
+                "requested": {"raw": item["value"]},
+                "actual": row.get("display"),
+                "actual_raw": row["value"],
+                "exact": exact,
+                "off_target": not exact,
+                "raw": True,
+                "original": {"value": item["expected"]},
+            }
+        )
+    if len(rows) != len(writes):
+        problems.append("Incomplete restore. Read the device back before making further edits.")
+    return {
+        **reply,
+        "status": "partial" if problems else reply["status"],
+        "results": rows,
+        "problems": problems,
+        "unverified": reply.get("unverified", []),
+    }
+
+
 @_overwrite
 def live_set_device_parameters(
     track: TrackSel,
@@ -199,15 +247,21 @@ def live_set_device_parameters(
         entry = _restores.get(restore)
         if settings is not None or not entry or entry[0] != loc(track, path):
             raise Invalid("use a current restore receipt alone on its original device")
-        reply = _call("restore_device_parameters", {"writes": entry[1]})
-        _restores.pop(restore, None)
-        return reply
+        return _restore_parameters(restore, entry[1])
     if not settings or not 1 <= len(settings) <= 32:
         raise Invalid("'settings' must hold 1..32 items")
     where = loc(track, path)
     if not at_device(path):
         raise Invalid("'path' must end at a device")
-    params = _call("device_parameters", where)
+    selectors = [
+        s.parameter.lower() if isinstance(s.parameter, str) else s.parameter for s in settings
+    ]
+    selectors.extend(
+        alias.lower() for (_, role), (alias, _) in chain.CONTROL_ROLES.items() if role in selectors
+    )
+    page = _call("device_parameters", {**where, "with_device": True, "ref_selectors": selectors})
+    params = page if isinstance(page, list) else page["parameters"]
+    cls = None if isinstance(page, list) else page["device"].get("class_name")
     items, special, kinds = [], [], []
     for s in settings:
         if isinstance(s.parameter, int):
@@ -215,7 +269,7 @@ def live_set_device_parameters(
                 raise Invalid(f"parameter {s.parameter} does not exist ({len(params)})")
             q = params[s.parameter]
         else:
-            q = chain._resolve(params, s.parameter)
+            q = chain.resolve_parameter(params, s.parameter, cls)
         if not q.get("is_enabled", True):
             raise Invalid(f"{q['name']!r} is disabled or controlled elsewhere")
         modes = [s.value is not None, s.reset, s.re_enable_automation]
@@ -229,6 +283,7 @@ def live_set_device_parameters(
         kinds.append(kind)
     results, unverified = [], []
     undo: dict[str, dict] = {}
+    excluded = []
 
     def record(method, args):
         reply = _call(method, args)
@@ -238,10 +293,19 @@ def live_set_device_parameters(
                 if "previous" in row:
                     undo.setdefault(key, {"parameter": key, "value": row["previous"]})
                     undo[key]["expected"] = row["value"]
+                else:
+                    excluded.append(row["name"])
         return reply
 
     def receipt():
-        if not undo or "re_enable_automation" in kinds:
+        if excluded:
+            return {
+                "rollback_unavailable": {
+                    "reason": "Automation or missing pre-edit values prevent a complete restore",
+                    "parameters": excluded,
+                }
+            }
+        if not undo:
             return {}
         token = uuid.uuid4().hex
         _restores[token] = (where, list(reversed(undo.values())))

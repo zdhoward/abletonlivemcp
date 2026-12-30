@@ -5,7 +5,8 @@ import re
 SUBMIX = (
     "For a mix bus or submix combining several tracks, prefer a native Group Track. "
     "Inspect live_get_tracks(include=['groups','routing','diagnostics']) first. "
-    "Reuse a matching group and check for group_bypass. When listed, live_create_group makes "
+    "Reuse a matching group. Check group_bypass and group_route_unknown separately. "
+    "When listed, live_create_group makes "
     "a new group of new tracks from an empty seed group. It cannot group existing tracks: "
     "select those in Live and use Group Tracks. Refresh indices after grouping. "
     "Never substitute an audio track or change routing without agreement."

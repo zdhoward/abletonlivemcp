@@ -62,8 +62,11 @@ clips, active sends, automation, mute, solo and arm. Read the current index with
 Review inherited mixer values and insertion indices. Set `dry_run` to false to duplicate the
 seed and insert the new tracks ahead of its copied placeholder. The original seed and the
 empty placeholder remain. The copy gets a unique name such as `Drums Placeholder`.
-On a partial result, inspect `created` and `problems` before any
-further edits. Never retry a partial creation blindly. This relies on unverified Live behavior.
+Live can take a moment to report new outputs. If the first read shows missing routes,
+`followup` records the subsequent checks. A completed creation can list empty MIDI tracks
+in `awaiting_instrument`. They have no audio output yet. Load an instrument and verify
+their routes with `live_get_tracks`. On a partial result, inspect `created` and `problems`
+before further edits. Repeating the creation could add another group.
 
 With `workflows` enabled, use `live_plan_mix(task="drum bus", members=[4,5])` to check an
 existing group. For a group at index 3, try `live_plan_mix(task="glue compression", track=3,
@@ -97,12 +100,17 @@ queue changes. Playback sends stereo audio locally, including up to 100 ms of pr
 See [permissions](permissions.md) for privacy and access details.
 
 - During playback use `live_analyze_audio(seconds=4, max_tap=true)` for an immediate window.
+- For levels and frequency bands without transmitting audio samples, turn on **Metrics Only**
+  before enabling **Stream**, then call
+  `live_analyze_audio(seconds=4, max_tap=true, metrics_only=true)`. Max computes these
+  measurements locally. This mode has no snapshot or reference comparison. Turn Stream off
+  before switching back to audio for section comparisons.
 - For synchronized A/B, stop playback and call `live_analyze_section(start=32, end=48)`.
   Use zero-based beats at constant tempo and 0.5–29.75 seconds. Allow 100 ms on either side
   for playback. Repeat with the same tap and `reference` set to the first snapshot ID.
   Timing comes from Max's host beat clock. The receiver rejects packet loss, clock drift
   above 35 ms, mismatched references and incomplete coverage. It does not verify the tap's
-  track or compensate for plugin latency. This device still needs testing in Max for Live.
+  track or compensate for plugin latency. Tested with Live 12.4.17 at 48 kHz and 136 BPM.
 
 ### Meters, loopback and existing audio
 

@@ -54,7 +54,14 @@ from .config import ConfigError, load_config
 from .errors import Invalid
 from .models import ResponseFormat
 from .output_models import TOOL_OUTPUTS
-from .permissions import DELETING, allowed_permissions, deletes, required_permissions
+from .permissions import (
+    BEFORE_PLAN,
+    DELETING,
+    REVERT,
+    allowed_permissions,
+    deletes,
+    required_permissions,
+)
 
 mcp = MCPServer("abletonlivemcp", instructions=engineering.GUIDE)
 _bridge = BridgeClient()
@@ -160,7 +167,7 @@ def toolsets() -> dict:
     return {
         "enabled": sorted(ENABLED),
         "available": list(TOOLSETS),
-        "how_to_enable": f"{TOOLSETS_ENV} in the MCP client config, or \"toolsets\" in the "
+        "how_to_enable": f'{TOOLSETS_ENV} in the MCP client config, or "toolsets" in the '
         "bridge config; read once at server start, so start a new client session",
     }
 
@@ -187,9 +194,10 @@ def _withheld(exc: Exception, code: str) -> str:
     return f"{type(exc).__name__}: {code} (outcome unknown; read the state back before retrying)"
 
 
-def _writable(tool: str | None = None, args: dict | None = None) -> None:
+def _writable(tool: str | None = None, args: dict | None = None, action: str | None = None) -> None:
     """Host policy, aligned with the bridge: writes only when the config says read_only: false.
-    ``args`` (the call's arguments) matter for tools that delete only sometimes."""
+    ``args`` (the call's arguments) matter for tools that delete only sometimes; ``action`` is
+    what the plan read in Live says the call does (a revert's permissions follow it)."""
     try:
         config = load_config()
         read_only = config.get("read_only") is not False
@@ -201,7 +209,7 @@ def _writable(tool: str | None = None, args: dict | None = None) -> None:
             "there to allow them; it is read on every call, no restart needed (not applied)"
         )
     if tool is not None:
-        required = required_permissions(tool, args)
+        required = required_permissions(tool, args, action)
         missing = required - allowed_permissions(config)
         if missing:
             needed = ", ".join(sorted(missing))
@@ -512,9 +520,7 @@ def confirmation_message(
         lines.append(f"Targets ({len(targets)}):")
         for i, target in enumerate(targets, 1):
             if isinstance(target, dict):
-                lines.append(
-                    f"{i}. " + ", ".join(f"{k}={_brief(v)!r}" for k, v in target.items())
-                )
+                lines.append(f"{i}. " + ", ".join(f"{k}={_brief(v)!r}" for k, v in target.items()))
             else:
                 lines.append(f"{i}. {target!r}")
     if args:
@@ -551,7 +557,10 @@ def _confirmation_resolver(name: str, params: list[inspect.Parameter], plan_reso
     """The form question, built from this request's plan (resolved first, once per call)."""
 
     def ask(**kwargs):
-        approval = kwargs.pop(_PLAN_PARAM)
+        asking = kwargs.pop(_PLAN_PARAM)
+        approval = asking.approval if isinstance(asking, Asking) else asking
+        if isinstance(asking, Asking):
+            asking.asked_at = time.monotonic()  # the question leaves for the client now
         if name == "live_check_confirmation":
             return Elicit(
                 "Test only. Tick Apply to test this client. No Live changes or future approvals.",
@@ -579,7 +588,11 @@ def _plan_resolver(name: str, params: list[inspect.Parameter]):
             return None  # this call deletes nothing: no question (the guard re-checks the args)
         # policy wins: never ask a human to approve a write that will refuse
         if name != "live_check_confirmation":
-            _writable(name, kwargs)
+            try:
+                _writable(name, kwargs, BEFORE_PLAN)
+            except ToolError:  # refused on a resume: the approval already shown is not kept
+                _take_approval(_shown_approval(ctx, name, kwargs))
+                raise
         if _confirmation_unavailable(ctx):
             raise ToolFailure(
                 _explain(
@@ -590,27 +603,111 @@ def _plan_resolver(name: str, params: list[inspect.Parameter]):
                     )
                 )
             )
+        asking = Asking(None, _client_label(ctx), bool(ctx.request_state))
         if name not in PLANS:
-            return None
+            return asking
         # bind the question to the objects it names: those already shown, or read now in Live
         shown = _shown_approval(ctx, name, kwargs)
-        return shown or _issue_approval(name, kwargs, _make_plan(name, kwargs))
+        plan = shown.plan if shown else _make_plan(name, kwargs)
+        if name == REVERT:
+            # Only the receipt, read in Live for this plan, says whether the revert deletes
+            # created clips or restores edited ones: check that before anyone is asked.
+            try:
+                _writable(name, kwargs, plan.action)
+            except ToolError:
+                _take_approval(shown)  # a refused question's approval is not kept
+                raise
+        asking.approval = shown or _issue_approval(name, kwargs, plan)
+        return asking
 
     _by_name(plan, f"plan_{name}", params, _CTX_PARAM, Context)
     return plan
 
 
-def _check_confirmed(name: str, outcome) -> None:
-    if not (
+def _check_confirmed(name: str, outcome, asking=None, approval: Approval | None = None) -> None:
+    """Only an accepted form with Apply ticked passes. Anything else refuses, and says how the
+    client answered: a client can declare form elicitation and still answer by itself, so an
+    unusually fast answer can suggest an automatic response but cannot prove what was shown."""
+    if (
         isinstance(outcome, AcceptedElicitation)
         and isinstance(outcome.data, Confirmation)
         and outcome.data.confirm is True
     ):
-        action = getattr(outcome, "action", "missing")
-        detail = "client accepted but did not return Apply=true" if action == "accept" else action
-        raise ToolFailure(
-            _explain(Refusal("not_confirmed", f"confirmation missing for {name} ({detail})"))
+        return
+    action = getattr(outcome, "action", "missing")
+    detail = "client accepted but did not return Apply=true" if action == "accept" else action
+    seconds = _answer_seconds(asking, approval)
+    client = asking.client if isinstance(asking, Asking) else "client unknown"
+    _audit.warning(
+        "not_confirmed tool=%s action=%s seconds=%s %s",
+        name,
+        action,
+        "unmeasured" if seconds is None else f"{seconds:.2f}",
+        client,
+    )
+    if seconds is None:
+        how = f"{detail}; answer time not measured; {client}"
+    elif seconds < HUMAN_ANSWER_SECONDS:
+        how = (
+            f"{detail} after {seconds:.2f} s; {client}."
+            " The client may have answered without showing the form."
+            " This is not consent. Do not retry until MCP form elicitation works in the client"
         )
+    else:
+        how = f"{detail} after {seconds:.1f} s; {client}"
+    refusal = Refusal("not_confirmed", f"confirmation missing for {name} ({how})")
+    raise ToolFailure(_explain(refusal))
+
+
+# ---- what the client did with the question -----------------------------------------------------
+#
+# The server cannot see whether a form was displayed: the client owns the presentation and the
+# protocol returns only accept, decline or cancel. What it can measure is how long the answer
+# took, and what the client said about itself; both go into the refusal and the audit log.
+
+HUMAN_ANSWER_SECONDS = 1.0  # diagnostic hint only, never an approval criterion
+
+
+@dataclass
+class Asking:
+    """One confirmation in flight: the held approval (None for a tool without a plan), the
+    client as it described itself, and when the question was handed to the SDK."""
+
+    approval: Approval | None
+    client: str
+    resumed: bool  # an input-required resume: the question was asked in an earlier request
+    asked_at: float | None = None
+
+
+def _clean(text) -> str:
+    """Client-supplied text, safe to echo: letters, digits and ``. _ - space``, 40 characters."""
+    return "".join(c for c in str(text) if c.isalnum() or c in " ._-")[:40]
+
+
+def _client_label(ctx: Context) -> str:
+    """``client 'name version', protocol P, form elicitation declared|implied``."""
+    try:
+        info = getattr(ctx.session.client_params, "client_info", None)
+    except Exception:  # noqa: BLE001 - diagnostics never fail a call
+        info = None
+    who = f"{_clean(info.name)} {_clean(info.version)}".strip() if info is not None else "unnamed"
+    caps = ctx.client_capabilities
+    form = getattr(getattr(caps, "elicitation", None), "form", None)
+    declared = "declared" if form is not None else "implied"
+    version = _clean(ctx.protocol_version or "unknown")
+    return f"client {who!r}, protocol {version}, form elicitation {declared}"
+
+
+def _answer_seconds(asking, approval: Approval | None) -> float | None:
+    """Seconds between the question and its answer, or None when this call cannot tell. On a
+    resume the question was asked in an earlier request: only a held approval dates it."""
+    if not isinstance(asking, Asking):
+        return None
+    if asking.resumed:
+        if approval is None:
+            return None
+        return time.monotonic() - (approval.expires - APPROVAL_TTL)
+    return None if asking.asked_at is None else time.monotonic() - asking.asked_at
 
 
 def _register(fn, annotations: ToolAnnotations, mutation: bool):
@@ -639,14 +736,18 @@ def _guard(fn, annotations: ToolAnnotations, mutation: bool):
 
     @functools.wraps(fn)
     def run(*args, **kwargs):
-        token = None
+        token, action = None, None
         try:
             if confirm:
                 outcome = kwargs.pop(CONFIRM_PARAM, None)
                 # consumed whatever the answer: single use, nothing held after a decline
-                approval = _take_approval(kwargs.pop(_PLAN_PARAM, None))
+                asking = kwargs.pop(_PLAN_PARAM, None)
+                held = asking.approval if isinstance(asking, Asking) else asking
+                approval = _take_approval(held)
+                if approval is not None:  # the confirmed plan decides a revert's permissions
+                    action = approval.plan.action
                 if always or deletes(fn.__name__, kwargs):
-                    _check_confirmed(fn.__name__, outcome)
+                    _check_confirmed(fn.__name__, outcome, asking, approval)
                     if fn.__name__ in PLANS:
                         if approval is None:
                             raise ToolFailure(
@@ -661,7 +762,7 @@ def _guard(fn, annotations: ToolAnnotations, mutation: bool):
                         token = _confirmed_plan.set(approval.plan.data)
             if not mutation:
                 return fn(*args, **kwargs)
-            _writable(fn.__name__, kwargs)
+            _writable(fn.__name__, kwargs, action)
             if not _mutation_lock.acquire(timeout=LOCK_WAIT):
                 raise ToolFailure("busy: another mutation is running; retry later (not applied)")
             try:

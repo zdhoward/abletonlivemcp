@@ -6,7 +6,7 @@ Location: ``track`` is a TrackSel (index, ``"return:N"`` or ``"master"``) and ``
 ``{track, device}`` shape still works (``path = [device]``).
 """
 
-from .core import Invalid, Refused
+from .core import Invalid, Refused, log_failure
 from .dom_common import (
     BATCH_LIMIT,
     READ,
@@ -227,7 +227,12 @@ def device_parameters(ctx, p):
     # A read-only fingerprint of a large plugin must not evict its own device reference.
     if p.get("omit_refs") is True:
         nodes = None
-    rows = [_param_row(ctx, nodes, i, params[i], count) for i in range(offset, end)]
+    selectors = p.get("ref_selectors")
+    rows = []
+    for i in range(offset, end):
+        q = params[i]
+        issue = selectors is None or i in selectors or q.name.lower() in selectors
+        rows.append(_param_row(ctx, nodes if issue else None, i, q, count))
     if p.get("with_device") is not True:
         return rows
     head = {
@@ -292,12 +297,32 @@ def restore_device_parameters(_ctx, p, t):
         if q.value != item.get("expected") or _get(q, "automation_state", 0) != 0:
             raise Refused("parameter_changed", "parameter changed or automated since the edit")
         plan.append((q, _checked_write(q, item.get("value"))))
-    for q, value in plan:
-        _write(q, value)
-    results = [{"name": q.name, "value": q.value, "exact": q.value == v} for q, v in plan]
+
+    def restore(entry):
+        q, value = entry
+        q.value = value
+        return {"name": q.name}
+
+    outcome = run_writes(plan, restore)
+    results = []
+    for q, v in plan[: len(outcome["applied"])]:
+        try:
+            actual = q.value
+            row = {"name": q.name, "value": actual, "exact": actual == v}
+        except Exception as exc:  # noqa: BLE001 - readback failed after mutation
+            log_failure("parameter restore readback", exc)
+            break
+        try:
+            row["display"] = q.str_for_value(actual)
+        except Exception as exc:  # noqa: BLE001 - display text is optional
+            log_failure("parameter restore display", exc)
+        results.append(row)
     return {
+        **outcome,
         "results": results,
-        "status": "complete" if all(r["exact"] for r in results) else "partial",
+        "status": "complete"
+        if len(results) == len(plan) and all(r["exact"] for r in results)
+        else "partial",
     }
 
 

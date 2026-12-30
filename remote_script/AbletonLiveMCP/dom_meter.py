@@ -1,14 +1,16 @@
 """Meter domain: ``meter_range`` plays one bounded beat range and samples track meters on ticks.
 
-One step task (``operations.start_task``) seeks the stopped playhead to ``start``, observes it
-there, continues playback, and on every tick reads the playhead once and then every track's
-output meters, so all tracks of a sample share one beat. Nothing blocks Live. It then stops,
-puts the playhead and loop switch back and observes them.
+One step task (``operations.start_task``) seeks the stopped playhead and Live's launch position
+(``Song.start_time``) to ``start``, observes both there on a later tick, starts playback, and on
+every tick reads the playhead once and then every track's output meters, so all tracks of a
+sample share one beat. Nothing blocks Live. It then stops, puts the playhead, the launch position
+and the loop switch back, each on its own, and observes them.
 
-Playback starts with ``continue_playing`` (from the playhead). ``start_playing`` starts from
-Live's own start position: a seek to beat 100 once resumed near 417. Whatever Live does, the
-first playing beat must be the requested one and every later beat must follow from the elapsed
-time, otherwise the measurement is rejected and carries no values.
+Playback starts with ``start_playing``, which starts from the launch position. In Live 12.4.17
+``continue_playing`` after a seek to 12 played from 5.946, so it is used only when Live has no
+``start_time``. Whatever Live does, the first playing beat must be the requested one and every
+later beat must follow from the elapsed time, otherwise the measurement is rejected and carries
+no values.
 
 Values are Live's own normalized meter positions (0.0..1.0), not dB, LUFS or true peak, sampled
 about ten times a second: a short transient between ticks can be missed.
@@ -18,8 +20,10 @@ measurement, nothing of ours left changed); ``cleanup_failed`` (task ``unknown``
 says what is not back, or what the finalizer could not see back). What the user does wins: a
 transport they stopped stays stopped where they left it, a playhead they moved stays there, and a
 recording they started is never stopped. Live may play on for a tick after our stop: that is not
-a user's move. After a failed cleanup the transport stays reserved (``_Run.unresolved``) until a
-readback shows the state back or taken over by the user.
+a user's move. A wrong start by Live runs from where it was before, so any other beat during
+startup is a user's seek (``_Run.strayed``). After a failed cleanup the transport stays reserved
+(``_Run.unresolved``) until a readback shows the state back or taken over by the user. A launch
+position that is not back is reported but reserves nothing: no tool here can move it.
 """
 
 import math
@@ -29,7 +33,7 @@ from .dom_arrangement import _send_playhead
 from .dom_common import WRITE, _index, _number, owner_node, require
 
 CAPABILITIES = {
-    "meter.range": ("unverified", "offline tests only; continue_playing after a seek unproven"),
+    "meter.range": ("unverified", "offline tests only; start_time then start_playing unproven"),
 }
 
 MAX_TRACKS = 16  # Main included
@@ -51,6 +55,15 @@ RECORD_SWITCHES = ("record_mode", "session_record", "arrangement_overdub")
 
 def _recording(song):
     return [name for name in RECORD_SWITCHES if getattr(song, name, False)]
+
+
+def launch_position(song):
+    """``Song.start_time``, where ``start_playing`` starts; None when Live cannot say."""
+    try:
+        at = float(song.start_time)
+        return at if math.isfinite(at) and callable(song.start_playing) else None
+    except Exception:  # noqa: BLE001 - missing or unreadable: the caller goes without it
+        return None
 
 
 def _tracks(song, p):
@@ -120,6 +133,10 @@ class _Run:
         self.ctx, self.params, self.tracks = ctx, params, tracks
         self.start, self.end, self.min_samples = start, end, min_samples
         self.previous = float(song.current_song_time)
+        self.launch_was = launch_position(song)
+        self.launch_set = self.keep_launch = False
+        self.launch_own = [start, self.launch_was]  # any other launch position is the user's
+        self.launch_error = None
         # A loop end inside the range would wrap playback; any other loop is left alone.
         self.loop_was = bool(song.loop)
         loop_end = float(song.loop_start) + float(song.loop_length)
@@ -182,18 +199,34 @@ class _Run:
                 song.loop = False
             self.moved = True
             song.current_song_time = self.start
+            if self.launch_was is not None:
+                self.launch_set = True
+                song.start_time = self.start
             return None
         at = float(song.current_song_time)
         if abs(at - self.start) > EPS:
             if self.late():
                 return self.reject("wrong_seek", f"the playhead is at {at:g}, not {self.start:g}")
             return None
+        if self.launch_set:
+            launch = float(song.start_time)
+            if abs(launch - self.start) > EPS:
+                if self.late():
+                    return self.reject(
+                        "wrong_launch_position",
+                        f"Live would start at beat {launch:g}, not {self.start:g}; a loop or "
+                        "locator can override it",
+                    )
+                return None
         stop = self.intruded()
         if self.phase != "seek":
             return stop
         self.policy()
         self.started = True
-        song.continue_playing()
+        if self.launch_set:
+            song.start_playing()
+        else:
+            song.continue_playing()
         self.enter("start", START_WAIT)
         self.last = (self.ctx.operations.now(), self.start, float(song.tempo))
         return None
@@ -201,7 +234,10 @@ class _Run:
     def tick_start(self):
         song = self.ctx.song
         at = float(song.current_song_time)
-        if self.follows(at) is not None:
+        wrong = self.follows(at)
+        if wrong is not None:
+            if self.strayed(at, bool(song.is_playing)):
+                return self.reject("position_jump", wrong)
             return self.reject(
                 "wrong_start", f"playback started at beat {at:g}, not {self.start:g}"
             )
@@ -223,6 +259,27 @@ class _Run:
         if not beat - EPS <= at <= beat + ahead:
             return f"playback jumped from beat {beat:g} to {at:g}"
         return None
+
+    def strayed(self, at, playing):
+        """Before sampling: ``at`` is a beat that neither our seek and start nor a wrong start by
+        Live explains, so the user moved the playhead."""
+        song = self.ctx.song
+        origins = [b for b in (self.launch_was, self.previous) if b is not None]
+        if abs(at - self.start) <= EPS:
+            return False
+        if not playing:
+            return all(abs(at - beat) > EPS for beat in origins)
+        if not self.started:
+            return True
+        if self.follows(at) is None or self.launch_was is None:
+            return False
+        if song.loop:
+            origins.append(float(song.loop_start))
+        then, _beat, was = self.last
+        seconds, tempo = self.ctx.operations.now() - then, float(song.tempo)
+        least = max(0.0, seconds - START_WAIT) * min(tempo, was) / 60.0
+        most = (seconds + JUMP_SLACK) * max(tempo, was) / 60.0
+        return not any(beat + least - EPS <= at <= beat + most for beat in origins)
 
     def tick_sample(self):
         song = self.ctx.song
@@ -276,6 +333,8 @@ class _Run:
         at = float(song.current_song_time)
         if self.phase == "sample" and self.follows(at) is not None:
             self.keep_playhead = True  # a jump in the same tick as another rejection
+        elif self.phase != "sample" and self.moved and self.strayed(at, bool(song.is_playing)):
+            self.keep_playhead = True
         self.errors = self.release()
         # A seek that never played may still be on its way to ``start``.
         self.restore_positions = (at,) if self.started else (at, self.start)
@@ -299,6 +358,35 @@ class _Run:
         except Exception as exc:  # noqa: BLE001 - reported below
             errors.append({"step": "loop", "error": type(exc).__name__})
         return errors
+
+    def launch_off(self):
+        """The launch position is ours to put back and not back; notices one the user set."""
+        if not self.launch_set or self.keep_launch:
+            return False
+        at = launch_position(self.ctx.song)
+        if at is None:  # unreadable: still ours, not seen back
+            return True
+        if all(abs(at - beat) > EPS for beat in self.launch_own):
+            self.keep_launch = True
+            return False
+        return abs(at - self.launch_was) > EPS
+
+    def send_launch(self):
+        """Put the launch position back; never raises, so the playhead's return still runs."""
+        song = self.ctx.song
+        try:
+            target = min(self.launch_was, float(song.song_length))
+            self.launch_own.append(target)
+            song.start_time = target
+            self.launch_error = None
+        except Exception as exc:  # noqa: BLE001 - reported with the readback
+            self.launch_error = type(exc).__name__
+
+    def send_playhead(self):
+        song = self.ctx.song
+        if self.launch_set:  # Live may let the launch position follow
+            self.launch_own.append(min(self.previous, float(song.song_length)))
+        self.refused = _send_playhead(song, self.previous) is not None
 
     def coasted(self, at):
         """``at`` is where playback runs on to until Live carries out our stop (``STOP_SLACK``
@@ -327,17 +415,23 @@ class _Run:
         return playing, at
 
     def settle(self):
-        """One tick of the return: wait for the stop, then send the playhead back in steps."""
+        """One tick of the return: wait for the stop, then send back what is off, the playhead
+        in steps. Either write may carry the other position along; the next tick corrects it."""
         song = self.ctx.song
         try:
             playing, at = self.watch()
             waiting = self.started and not self.keep_transport and playing
-            if not waiting and self.moved and not self.keep_playhead:
-                if abs(at - self.previous) > EPS:
-                    waiting = True
-                    if not self.late():
-                        self.restore_positions = (at, min(self.previous, song.song_length))
-                        self.refused = _send_playhead(song, self.previous) is not None
+            if not waiting:
+                launch = self.launch_off()
+                head = self.moved and not self.keep_playhead and abs(at - self.previous) > EPS
+                waiting = launch or head
+                if waiting and not self.late():
+                    places = (at, self.previous, min(self.previous, song.song_length))
+                    self.restore_positions = places + ((self.launch_was,) if launch else ())
+                    if launch:
+                        self.send_launch()
+                    if head:
+                        self.send_playhead()
             if waiting and not self.late():
                 return None
             return self.report()
@@ -367,11 +461,25 @@ class _Run:
             transport = "left_to_user"
         else:
             transport = "not_restored" if self.started and playing else "restored"
+        states = {transport, playhead["state"]}
+        restored = {"transport": transport, "playhead": playhead}
+        if self.launch_was is not None:
+            off = self.launch_off()
+            launch = {"at": launch_position(song), "was": self.launch_was, "state": "restored"}
+            if self.keep_launch:
+                launch["state"] = "left_to_user"
+            elif off:
+                seen = observed or self.launch_error
+                launch["state"] = "not_restored" if seen else "unobserved"
+                if self.launch_error:
+                    self.errors.append({"step": "launch_position", "error": self.launch_error})
+            states.add(launch["state"])
+            restored["launch_position"] = launch
         loop = "unchanged"
         if self.loop_set:
             loop = "restored" if song.loop else "not_restored"
-        out = {**self.out, "restored": {"transport": transport, "playhead": playhead, "loop": loop}}
-        if {"not_restored", "unobserved"} & {transport, playhead["state"], loop}:
+        out = {**self.out, "restored": {**restored, "loop": loop}}
+        if {"not_restored", "unobserved"} & {*states, loop}:
             out["status"] = "cleanup_failed"
         if self.errors:
             out["cleanup_errors"] = self.errors
@@ -388,9 +496,11 @@ class _Run:
         except Exception as exc:  # noqa: BLE001 - the cleanup still runs
             noticed = [{"step": "readback", "error": type(exc).__name__}]
         self.errors = noticed + self.release()
+        if self.launch_off():
+            self.send_launch()
         if self.moved and not self.keep_playhead:
             try:
-                self.refused = _send_playhead(self.ctx.song, self.previous) is not None
+                self.send_playhead()
             except Exception as exc:  # noqa: BLE001 - reported with the readback
                 self.errors.append({"step": "playhead", "error": type(exc).__name__})
         return self.report(observed=False)
@@ -402,6 +512,9 @@ class _Run:
             self.watch()
         elif self.phase == "seek" and song.is_playing:
             self.keep_transport = self.keep_playhead = True
+        elif self.phase in ("seek", "start"):
+            at = float(song.current_song_time)
+            self.keep_playhead = self.moved and self.strayed(at, bool(song.is_playing))
         elif self.phase == "sample":
             at = float(song.current_song_time)
             self.keep_playhead = not song.is_playing or self.follows(at) is not None
@@ -432,7 +545,8 @@ def meter_range(ctx, p, _t):
     song = ctx.song
     if getattr(song, "back_to_arranger", False):
         raise Refused("arrangement_overridden", "Session overrides Arrangement")
-    state = require(ctx, "meter.range", ((song, "continue_playing"), (song, "current_song_time")))
+    play = "continue_playing" if launch_position(song) is None else "start_playing"
+    state = require(ctx, "meter.range", ((song, play), (song, "current_song_time")))
     start = float(_number(p["start"], "start", 0.0))
     end = float(_number(p["end"], "end", 0.0))
     if end <= start:
@@ -452,10 +566,7 @@ def meter_range(ctx, p, _t):
             f"{1 / TICK_SECONDS:g} a second"
         )
     tracks = _tracks(song, p)
-    for kind in ("record:", "meter_range", "cue_points"):
-        active = ctx.operations.blocking_task(kind)
-        if active is not None:
-            raise Refused("transport_busy", f"operation {active} is using the transport; poll it")
+    ctx.operations.check_transport()
     if _recording(song):
         raise Refused("recording_active", f"{_recording(song)[0]} is on; playing would record")
     if song.is_playing:

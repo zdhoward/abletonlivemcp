@@ -290,6 +290,15 @@ def test_bus_reports_extra_members_and_bypass(live):
     assert "[3]" in out["warnings"][0] and "group_bypass" in out["warnings"][1]
 
 
+def test_unknown_group_route_needs_review_and_invalidates_preview(live):
+    live.tracks[2]["diagnostics"]["issues"] = [{"code": "group_route_unknown"}]
+    out = plan("gain trim", track=1, settings={"gain_db": -3})
+    assert out["status"] == "review" and "group_route_unknown" in out["warnings"][0]
+    live.tracks[2]["diagnostics"]["issues"] = []
+    with pytest.raises(chain.ChainError, match="changed since planning"):
+        chain.verify_target(server._call, server._plans.peek(out["plan"]["plan_id"]))
+
+
 def test_bus_sees_nested_groups(live):
     live.tracks[4] = track("Tops", "group", group=1)
     live.tracks[6] = track("Hat", group=4)
@@ -406,6 +415,27 @@ def test_a_set_that_changes_between_pages_is_refused(large, change):
             del large.tracks[459]
         else:  # the count stays the same, but page one is now out of date
             large.tracks[2], large.tracks[4] = track("Bass"), track("Kick", group=1)
+
+    large.on_read = edit
+    with pytest.raises(server.ToolFailure, match="target_changed"):
+        plan("mix bus")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda row: row["output_routing"].update(type="Main"),
+        lambda row: row["output_routing"].update(channel="Kick-Drum Rack"),
+        lambda row: row.update(input_routing={"type": "Bass", "channel": "Post FX"}),
+        lambda row: row["diagnostics"].update(output={"state": "track", "track": 4}),
+        lambda row: row["diagnostics"]["issues"].append(BYPASS),
+    ],
+    ids=["output", "channel", "input", "destination", "bypass"],
+)
+def test_routing_that_changes_between_pages_is_refused(large, change):
+    def edit():
+        large.on_read = None
+        change(large.tracks[2])  # on page one, which was already read
 
     large.on_read = edit
     with pytest.raises(server.ToolFailure, match="target_changed"):

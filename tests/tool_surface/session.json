@@ -303,7 +303,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Play beats start..end once (<= 30 s, audible) and sample the output meters of `tracks`\ntogether, Main always included (16 at most). Needs a stopped transport, no recording.\nReturns an operation: poll live_get_operation. ready = result.measurement; failed =\nresult.rejected (wrong position, user change, too few samples). Playhead and loop are\nrestored. Values are Live's 0..1 meter positions about 10 times a second, not dB.",
+  "description": "Play beats start..end once (<= 30 s, audible) and sample the output meters of `tracks`\ntogether, Main always included (16 at most). Needs a stopped transport, no recording.\nReturns an operation: poll live_get_operation. ready = result.measurement; failed =\nresult.rejected (wrong start, user change, too few samples). Restores playhead, launch point\nand loop. Samples Live's 0..1 meter positions at ~10 Hz, not dB.",
   "inputSchema": {
    "properties": {
     "end": {

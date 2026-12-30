@@ -8,9 +8,11 @@ A device seen elsewhere is an identity difference since the load began, not proo
 there, so the outcome stays ``unknown`` and nothing is moved, deleted or loaded again.
 """
 
+from collections import deque
+
 from .dom_common import _same, same_items
 
-MAX_CONTAINERS = 128  # containers compared per tick (every watched track always is)
+MAX_CHAINS = 512  # rack chains compared per tick, on top of every watched track
 MAX_OBSERVED = 8
 
 
@@ -44,21 +46,30 @@ def _device_path(nodes):
     return path
 
 
-def _containers(roots):
-    """``[(root, path, container, devices)]`` for the ``(kind, track)`` roots and their rack
-    chains, breadth first: every root comes before any chain, so none is cut by the limit."""
-    out, queue = [], [(root, [], root[1]) for root in roots]
-    limit = max(MAX_CONTAINERS, len(queue))
-    while queue and len(out) < limit:
-        root, path, container = queue.pop(0)
-        devices = tuple(container.devices)
-        out.append((root, path, container, devices))
-        for i, dev in enumerate(devices):
-            if len(out) + len(queue) >= limit:
-                break
-            if getattr(dev, "can_have_chains", False):
-                queue += [(root, path + [i, c], chain) for c, chain in enumerate(dev.chains)]
-    return out
+def _containers(roots, loaded=None):
+    """``([(root, path, container, devices)], complete)`` for the ``(kind, track)`` roots and
+    their rack chains. Every root comes first, then the first root's (the owner's) chains, then
+    the others', breadth first; ``MAX_CHAINS`` bounds the chains only, so a Set with many tracks
+    still has its racks watched. ``complete`` is False when that limit left a chain out.
+    ``loaded(container)`` gives the index from which a container's devices are the load's own:
+    their chains are not entered, so a loaded rack never displaces a watched chain."""
+    out = [(root, [], root[1], tuple(root[1].devices)) for root in roots]
+    room = MAX_CHAINS
+    for first in (out[:1], out[1:]):
+        queue = deque(first)
+        while queue:
+            root, path, container, devices = queue.popleft()
+            for i, dev in enumerate(devices[: loaded(container) if loaded else None]):
+                if not getattr(dev, "can_have_chains", False):
+                    continue
+                for c, chain in enumerate(dev.chains):
+                    if not room:
+                        return out, False
+                    room -= 1
+                    row = (root, path + [i, c], chain, tuple(chain.devices))
+                    out.append(row)
+                    queue.append(row)
+    return out, True
 
 
 class Placement:
@@ -75,7 +86,13 @@ class Placement:
             "path": _device_path(ref.path),
             "device_index": index,
         }
-        self.before = _containers(self._roots())
+        self.before, self.complete = _containers(self._roots())
+
+    def coverage(self):
+        """``{}`` when every container was compared, else a note for the load's result."""
+        if self.complete:
+            return {}
+        return {"placement_check": {"complete": False, "chain_limit": MAX_CHAINS}}
 
     def _roots(self):
         roots = [(self.owner_kind, self.owner)]
@@ -94,22 +111,31 @@ class Placement:
         chains = self.target.chains
         return bool(len(chains)) and _same(container, chains[0])
 
-    def _devices_before(self, slot, container, path):
-        if slot < len(self.before) and _same(self.before[slot][2], container):
-            return self.before[slot][3]
-        for _root, _path, old, devices in self.before:
-            if _same(old, container):
-                return devices
-        # not there before: a track created since held nothing; a chain may be the loaded item's
-        return None if path else ()
+    def _loaded_from(self, container):
+        return self.expected["device_index"] if self._is_target(container) else None
+
+    def _devices_before(self, hint, container, path):
+        """``(devices, slot)`` before the load; the search starts at ``hint`` and wraps, so a
+        track or chain inserted since does not make every later lookup a full scan."""
+        count = len(self.before)
+        for k in range(count):
+            slot = (hint + k) % count
+            if _same(self.before[slot][2], container):
+                return self.before[slot][3], slot
+        # not there before: a track created since held nothing; a chain cannot be compared
+        return (None if path else ()), None
 
     def outside_change(self):
         """None while every other container of the owner is unchanged and no other watched track
         gained a device, else the ``unknown`` task result: expected and observed locations.
         ``observed`` is empty when the owner's devices only disappeared or changed order."""
-        changed, observed = False, []
-        for slot, (root, path, container, devices) in enumerate(_containers(self._roots())):
-            old = self._devices_before(slot, container, path)
+        changed, observed, hint = False, [], 0
+        now, complete = _containers(self._roots(), self._loaded_from)
+        self.complete = self.complete and complete
+        for root, path, container, devices in now:
+            old, slot = self._devices_before(hint, container, path)
+            if slot is not None:
+                hint = slot + 1
             if old is None or same_items(devices, old) or self._is_target(container):
                 continue
             kind, track = root
@@ -137,4 +163,5 @@ class Placement:
             "code": "landed_outside_target" if observed else "layout_changed",
             "expected": self.expected,
             "observed": observed,
+            **self.coverage(),
         }

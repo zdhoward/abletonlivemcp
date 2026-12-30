@@ -247,7 +247,8 @@ def test_a_call_that_deletes_asks_even_on_a_non_destructive_tool(mode, monkeypat
     # The guarded test double uses the real tool's name. Keep its confirmation
     # planner local too, so this offline test never reads config or contacts Live.
     monkeypatch.setitem(
-        server.PLANS, "live_set_cue_points",
+        server.PLANS,
+        "live_set_cue_points",
         lambda args: server.Plan(["cue at beat 4"], {"cues": args["cues"]}),
     )
     applied, asked = [], []
@@ -326,3 +327,122 @@ def test_missing_or_coerced_apply_is_invalid(content):
 def test_destructive_tools_are_explicitly_accounted_for():
     names = {n for n, s in server.SPECS.items() if s.annotations == server.DESTRUCTIVE}
     assert names == {"live_delete", "live_revert_arrangement_clips"}
+
+
+# ---- a client that answers without showing the form ---------------------------------------------
+
+
+def _probe(mode, callback):
+    surface = MCPServer("probe")
+    surface.add_tool(server.tool("live_check_confirmation"), name="live_check_confirmation")
+
+    async def go():
+        async with Client(surface, mode=mode, elicitation_callback=callback) as client:
+            return await client.call_tool("live_check_confirmation", {})
+
+    return _text(asyncio.run(go()))
+
+
+@pytest.mark.parametrize("action", ["cancel", "decline"])
+def test_an_instant_answer_reports_possible_automatic_response(action, caplog):
+    text = _probe("legacy", _answer(action))
+    assert "refused:not_confirmed" in text and "(not applied)" in text and f"({action}" in text
+    assert "may have answered without showing the form" in text and "not consent" in text, text
+    assert "client " in text and "protocol " in text and "form elicitation declared" in text
+    assert f"not_confirmed tool=live_check_confirmation action={action}" in caplog.text
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_instant_cancel_of_a_planned_delete_says_so_and_applies_nothing(mode, monkeypatch):
+    monkeypatch.setitem(server.PLANS, "live_fake_delete", lambda a: server.Plan(["x"], {"r": 1}))
+    applied = []
+    text = _text(_call(_surface(applied, monkeypatch), mode, _answer("cancel")))
+    assert "refused:not_confirmed" in text and "without showing the form" in text, text
+    assert applied == [] and not server._approvals
+
+
+def test_a_considered_cancel_is_not_called_automatic(monkeypatch):
+    monkeypatch.setattr(server, "HUMAN_ANSWER_SECONDS", 0.0)  # any answer counts as a person's
+    text = _probe("legacy", _answer("cancel"))
+    assert "refused:not_confirmed" in text and "(cancel after " in text, text
+    assert "without showing the form" not in text
+
+
+def test_an_unmeasured_answer_makes_no_claim_about_the_form():
+    """The input-required probe holds no approval, so the answer time is unknown: say so."""
+    text = _probe("auto", _answer("cancel"))
+    assert "refused:not_confirmed" in text and "answer time not measured" in text, text
+    assert "without showing the form" not in text
+
+
+def test_client_supplied_names_are_bounded_before_they_are_echoed():
+    assert server._clean("Bad\nName (not applied)" + "x" * 99) == "BadName not applied" + "x" * 21
+
+
+# ---- a revert's permissions follow the receipt kind the bridge reports --------------------------
+
+
+def _revert(monkeypatch, mode, kind, allowed, during=None):
+    """The real revert tool over a fake bridge; ``allowed`` is the config's permission list."""
+    from abletonlivemcp.tools import arrangement
+
+    config = {"read_only": False, "permissions": list(allowed)}
+    writes, asked = [], []
+    row = {"index": 0, "state": "unchanged", "track": 0, "notes": 1, "name": "A"}
+    row.update(start=0.0, end=4.0, restores={"fields": {}, "notes": 1, "recreated_notes": 0})
+
+    def bridge(method, params=None):
+        if method == "preview_created_arrangement_clips":
+            return {"kind": kind, "revertible": True, "generation": 1, "clips": [row]}
+        writes.append(method)
+        return {"status": "complete", "items": [], "stopped_at": None, "error": None, "applied": []}
+
+    monkeypatch.setattr(server, "load_config", lambda: config)
+    monkeypatch.setattr(arrangement, "_call", bridge)
+    surface = MCPServer("revert-test")
+    tool = server.tool("live_revert_arrangement_clips")
+    surface.add_tool(tool, name="live_revert_arrangement_clips", annotations=server.DESTRUCTIVE)
+
+    async def callback(ctx, params):
+        asked.append(params.message)
+        if during:
+            during(config)
+        return types.ElicitResult(action="accept", content={"confirm": True})
+
+    async def go():
+        async with Client(surface, mode=mode, elicitation_callback=callback) as client:
+            return await client.call_tool("live_revert_arrangement_clips", {"receipt": "r1"})
+
+    return asyncio.run(go()), writes, asked
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_restoring_an_edit_needs_edit_only(mode, monkeypatch):
+    result, writes, asked = _revert(monkeypatch, mode, "edited", ["edit"])
+    assert not result.is_error, _text(result)
+    assert writes == ["restore_edited_arrangement_clips"] and "restores exactly" in asked[0]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_deleting_created_clips_is_denied_before_anyone_is_asked(mode, monkeypatch):
+    result, writes, asked = _revert(monkeypatch, mode, "created", ["edit"])
+    assert result.is_error and "permission_denied" in _text(result), _text(result)
+    assert "delete" in _text(result) and writes == [] and asked == []
+    result, writes, asked = _revert(monkeypatch, mode, "created", ["edit", "delete"])
+    assert not result.is_error and writes == ["delete_created_arrangement_clips"], _text(result)
+    assert not _revert(monkeypatch, mode, "edited", ["delete"])[2]  # no edit: never asked
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("kind", "allowed"), [("edited", ["edit"]), ("created", ["edit", "delete"])]
+)
+def test_a_permission_withdrawn_while_the_form_is_open_stops_the_write(
+    mode, kind, allowed, monkeypatch
+):
+    def withdraw(config):
+        config["permissions"] = ["transport"]
+
+    result, writes, asked = _revert(monkeypatch, mode, kind, allowed, withdraw)
+    assert result.is_error and "permission_denied" in _text(result), _text(result)
+    assert writes == [] and asked and not server._approvals

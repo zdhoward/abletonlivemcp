@@ -1187,3 +1187,20 @@ def test_warp_rows_flag_lives_trailing_sentinel_marker():
     many.append(WarpMarker(many[-1].beat_time + 0.03125, 1.0))
     long_rows = warp_rows(types.SimpleNamespace(warp_markers=many))
     assert len(long_rows) == 64 and not any("sentinel" in r for r in long_rows)
+
+
+def test_a_cue_edit_refuses_recordings_and_cue_jumps(env):
+    """Only a meter range excluded them, so either could move the playhead between the seek and
+    the toggle."""
+    song, dispatch = env
+    song.cue_points = [Cue(4.0)]
+    r = refs(dispatch, {"kind": "cue", "cue": 0})[0]
+    generation = dispatch("session_info", {})["generation"]
+    song.record_mode = False
+    add = {"cues": [], "add": [{"time": 16.0}], "generation": generation}
+    ok(dispatch("set_cue_points", add))
+    jump = {"cues": [{"cue": r["ref"], "action": "jump"}]}
+    assert dispatch("set_cue_points", jump)["code"] == "transport_busy"
+    record = {"action": "arrangement_record", "value": True, "length": 2, "generation": generation}
+    assert dispatch("record", record)["code"] == "transport_busy"
+    assert song.record_mode is False

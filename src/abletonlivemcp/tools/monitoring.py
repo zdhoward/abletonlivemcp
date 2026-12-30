@@ -6,7 +6,7 @@ from pydantic import Field, StrictBool
 
 from ..audio_analysis import analyze
 from ..errors import Invalid
-from ..section import capture_playing, capture_section
+from ..section import capture_metrics, capture_playing, capture_section
 from ..server import _call, _control, _read, _untrusted
 from .files import confined
 
@@ -24,13 +24,20 @@ def live_analyze_audio(
     start_seconds: Annotated[float, Field(ge=0, le=86400, allow_inf_nan=False)] = 0,
     reference: Annotated[str, Field(pattern="^[a-f0-9]{32}$")] | None = None,
     max_tap: StrictBool = False,
+    metrics_only: StrictBool = False,
 ) -> dict:
     """Measure a WAV/FLAC in AUDIO_ROOTS, the selected AUDIO_INPUT, or max_tap during playback.
     Supply a previous snapshot for equal-duration loudness-matched band deltas. No audio saved.
-    External routing and matching musical positions must be verified separately."""
+    External routing and matching musical positions must be verified separately.
+    metrics_only with max_tap reads levels and bands computed inside Max while the tap's
+    Metrics Only switch is on. It has no LUFS, true peak, snapshot or comparison."""
+    if metrics_only and (not max_tap or reference is not None):
+        raise Invalid("metrics_only requires max_tap and cannot use a reference")
     if max_tap:
         if file is not None or start_seconds:
             raise Invalid("max_tap cannot be combined with file or start_seconds")
+        if metrics_only:
+            return _untrusted(capture_metrics(seconds))
         return _untrusted(capture_playing(seconds, reference))
     path = None
     if file is not None:

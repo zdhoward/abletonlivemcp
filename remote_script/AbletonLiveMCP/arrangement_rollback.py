@@ -172,6 +172,8 @@ def _present(ctx, entry):
 
 
 def _state(ctx, entry):
+    if entry.get("unverified"):
+        return "unreadable"
     try:
         if not _present(ctx, entry):
             return "missing"  # deleted, or replaced by another clip
@@ -264,7 +266,11 @@ def restore_edited_arrangement_clips(ctx, p, _t):
         except Exception:
             # Same main-thread call: what the clip holds now is our own doing, so the receipt
             # follows it and can be tried again.
-            entry["content"] = _content(clip)
+            try:
+                entry["content"] = _content(clip)
+            except Exception as read_error:  # noqa: BLE001 - keep the original write failure
+                entry["unverified"] = True
+                log_failure("restore snapshot unavailable", read_error)
             raise
         done.append(entry)
         row = {"index": entry["index"], "restored": True, "recreated_notes": len(again)}

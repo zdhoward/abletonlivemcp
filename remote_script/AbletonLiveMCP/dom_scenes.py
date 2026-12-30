@@ -78,7 +78,7 @@ def set_scene_name(_ctx, p, t):
 
 def fire_scene(ctx, _p, t):
     scene = t["scene"].obj
-    ctx.operations.check_transport()
+    ctx.operations.check_transport(recording=True)
     scene.fire()
     return {"name": scene.name, "is_triggered": scene.is_triggered}
 
@@ -262,7 +262,7 @@ def launch(ctx, p, t):
     if action not in ("fire", "stop"):
         raise Invalid("'action' must be 'fire' or 'stop'")
     prepared = [_launch_entry(action, r, f"targets[{n}]") for n, r in enumerate(t["targets"])]
-    ctx.operations.check_transport()
+    ctx.operations.check_transport(recording=True)  # launching is part of a recorded take
 
     def write(entry):
         kind, run = entry

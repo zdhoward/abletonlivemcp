@@ -523,9 +523,19 @@ def load_device(ctx, p, t):
             "device_index": n,
             "devices_after": [d.class_name for d in cur],
             "names_after": [d.name for d in cur],
+            **(placement.coverage() if placement else {}),
         }
 
-    snap = ctx.operations.start_task("load", step, LOAD_TASK_TIMEOUT)
+    def close():
+        """Runs once if the load times out or its observation fails: the capability closes at
+        that tick, so a capability read before any poll already shows it."""
+        if seen["operation"] in failed:
+            return {"status": "not_applied"}
+        quarantine(ctx, cap, f"load {seen['operation']} had an unknown outcome")
+        return {"status": "quarantined", "capability": cap}
+
+    finalize = close if cap in QUARANTINED_CAPS else None
+    snap = ctx.operations.start_task("load", step, LOAD_TASK_TIMEOUT, finalize=finalize)
     seen["operation"] = snap["operation"]
     loads.append((snap["operation"], container, cap))
     del loads[:-LOAD_HISTORY]

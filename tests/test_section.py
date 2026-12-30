@@ -35,7 +35,25 @@ def packet(address, *values):
 
 def audio(seq, start=0, frames=240, amplitude=0.5):
     samples = np.sin((np.arange(frames) + seq * frames) * 2 * np.pi * 100 / RATE) * amplitude
-    return packet("/almcp/audio", *ID, seq, start + seq * frames / SPB, SPB, *np.repeat(samples, 2))
+    return pcm(seq, start + seq * frames / SPB, SPB, *np.repeat(samples, 2))
+
+
+def pcm(seq, beat, spb, *samples, identity=None, raw=120.0, flags=26):
+    identity = identity or ID
+    return packet("/almcp/2/audio", *identity, seq, beat, spb, raw, flags, identity[1], *samples)
+
+
+def idle(identity=None, metrics=0):
+    return packet("/almcp/2/idle", *(identity or ID), metrics)
+
+
+def levels(seq, position=None, frames=960, *, beat=None, raw=120.0, flags=26, amplitude=0.5):
+    position = seq * frames if position is None else position
+    beat = (position + frames) / SPB if beat is None else beat
+    power = frames * amplitude**2
+    header = (seq, beat, SPB, raw, flags, RATE, position % 2**23, frames)
+    stats = (amplitude, amplitude, power, power, power)
+    return packet("/almcp/2/levels", *ID, *header, *stats, 1, 100.0, 1.0, *[0.0] * 6)
 
 
 def ready():
@@ -89,13 +107,14 @@ def test_crop_and_reject_faulty_measurements():
     "bad",
     [
         b"garbage",
-        packet("/almcp/error", 100),
+        packet("/almcp/2/error", *ID, 0.0, 1.5, 8),
         audio(2),
         audio(1, 0.15),
-        packet("/almcp/idle", *ID),
-        packet("/almcp/idle", 1, RATE),
-        packet("/almcp/audio", *ID, 1, 0.01, SPB, np.nan, 0),
-        packet("/almcp/audio", *ID, 1, 0.01, SPB + 10, 0, 0),
+        idle(),
+        idle((1, RATE)),
+        pcm(1, 0.01, SPB, np.nan, 0),
+        pcm(1, 0.01, SPB + 10, 0, 0),
+        levels(1),
     ],
 )
 def test_dropped_invalid_or_drifting_streams(bad):
@@ -164,7 +183,7 @@ def test_join_playing_tap_and_reject_idle():
     sock = SimpleNamespace(settimeout=lambda _: None, recv=lambda _: next(stream))
     data, rate, source = section.streaming_window(sock, 0.5)
     assert rate == RATE and len(data) == 24000 and source["first_packet_beat"] == 0.5
-    sock.recv = lambda _: packet("/almcp/idle", *ID)
+    sock.recv = lambda _: idle()
     with pytest.raises(Invalid, match="idle"):
         section.streaming_window(sock, 0.5)
 
@@ -183,7 +202,7 @@ class FakeTap:
     def recv(self, _):
         if not self.started:
             time.sleep(0.002)
-            return packet("/almcp/idle", *ID)
+            return idle()
         time.sleep(self.delay)
         try:
             return self.queue.get(timeout=0.05)
@@ -221,10 +240,20 @@ def test_final_drain_lasts_as_long_as_packets_arrive(monkeypatch):
     rate, spb = 192000, 96000
     monkeypatch.setitem(globals(), "ID", (100, rate))
     packets = [
-        packet("/almcp/audio", *ID, i, 0.8 + i * 256 / spb, spb, *[0.25] * 512) for i in range(525)
+        pcm(i, 0.8 + i * 256 / spb, spb, *[0.25] * 512, identity=(100, rate)) for i in range(525)
     ]
     data, measured, _ = FakeTap(packets, delay=0.003).listen()
     assert measured == rate and data.shape == (rate // 2, 2) and (data == 0.25).all()
+
+
+def test_final_drain_has_an_absolute_limit(monkeypatch):
+    monkeypatch.setattr(section, "DRAIN", 0.3, raising=False)
+    # Always arriving within the quiet timeout, but far too slowly to be a real backlog.
+    tap = FakeTap([audio(i, 0.8) for i in range(141)], delay=0.05)
+    began = time.monotonic()
+    with pytest.raises(Invalid, match=r"drain.*operation token"):
+        tap.listen()
+    assert time.monotonic() - began < 2
 
 
 def test_bridge_error_is_not_hidden_by_the_receiver():
@@ -243,10 +272,10 @@ def test_bridge_error_is_not_hidden_by_the_receiver():
     "late",
     [
         b"garbage",
-        packet("/almcp/error", 100),
+        packet("/almcp/2/error", *ID, 0.0, 1.5, 8),
         audio(500),
-        packet("/almcp/idle", 1, RATE),
-        packet("/almcp/audio", 1, RATE, 0, 9.0, SPB + 10, 0, 0),
+        idle((1, RATE)),
+        pcm(0, 9.0, SPB + 10, 0, 0, identity=(1, RATE)),
     ],
 )
 def test_late_packets_cannot_invalidate_a_full_capture(late):
@@ -280,8 +309,9 @@ def test_missing_start_is_reported_and_never_filled():
 
 HARNESS = """
 const fs = require("fs"), vm = require("vm");
-const {rate, ticks} = JSON.parse(fs.readFileSync(0, "utf8"));
-const frames = rate * 2, out = [];
+const {rate, ticks, tempo, flags, metrics, buffer, tone} = JSON.parse(fs.readFileSync(0, "utf8"));
+// The buffer keeps the frame count of the rate it was created at.
+const frames = buffer * 2, out = [];
 let now = 0, cursor = 0;
 function Buffer() {}
 Buffer.prototype.framecount = () => frames;
@@ -289,45 +319,63 @@ Buffer.prototype.length = () => 2000;
 Buffer.prototype.peek = (ch, at, n) => {
     // Each sample holds its absolute position in the recorded stream.
     const v = [];
-    for (let i = 0; i < n; ++i) v.push(cursor - ((cursor - at - i) % frames + frames) % frames);
+    for (let i = 0; i < n; ++i) {
+        const k = cursor - ((cursor - at - i) % frames + frames) % frames;
+        v.push(tone ? tone[ch - 1] * Math.sin(2 * Math.PI * tone[2] * k / rate) : k);
+    }
     return n === 1 ? v[0] : v;
 };
 function FakeDate() {}
 FakeDate.prototype.getTime = () => now;
 const box = {Buffer, Date: FakeDate, Math, jsarguments: ["", "x"], outlet: (_, m) => out.push(m)};
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), box);
+if (metrics) box.metrics_only(1);
 for (const [ms, playing, beat] of ticks) {
     now = ms + 1e6;
     cursor = Math.round(ms * rate / 1000);
-    box.list(cursor % frames / frames, playing, beat, rate / 2, 26);
+    box.list(cursor % frames / frames, playing, beat, tempo, flags, rate);
 }
-console.log(JSON.stringify(out.filter(m => m[0] !== "/almcp/idle")));
+console.log(JSON.stringify(out.filter(m => !m[0].endsWith("/idle"))));
 """
 
 
-def run_tap(rate, ticks):
+def run_script(rate, ticks, *, tempo=None, flags=26, metrics=False, buffer=None, tone=None):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js runs the Max script offline")
     script = Path(section.__file__).with_name("tap.js")
     done = subprocess.run(
         [node, "-e", HARNESS, str(script)],
-        input=json.dumps({"rate": rate, "ticks": ticks}),
+        input=json.dumps(
+            {
+                "rate": rate,
+                "ticks": ticks,
+                "tempo": tempo or rate / 2,
+                "flags": flags,
+                "metrics": metrics,
+                "buffer": buffer or rate,
+                "tone": tone,
+            }
+        ),
         capture_output=True,
         text=True,
         check=True,
         timeout=20,
     )
-    messages = json.loads(done.stdout)
+    return json.loads(done.stdout)
+
+
+def run_tap(rate, ticks, **options):
+    messages = run_script(rate, ticks, **options)
     assert messages and [m[3] for m in messages] == list(range(len(messages)))
-    left = [v for m in messages for v in m[6::2]]
+    left = [v for m in messages for v in m[9::2]]
     assert left == list(range(int(left[0]), int(left[0]) + len(left)))
     return messages, left
 
 
 def test_tap_sends_recorded_audio_from_before_the_start():
-    idle = [[ms, 0, 0] for ms in range(0, 2100, 20)]  # crosses the ring's wrap
-    messages, left = run_tap(RATE, [*idle, [2100, 1, 0.01], [2120, 1, 0.05]])
+    stopped = [[ms, 0, 0] for ms in range(0, 2100, 20)]  # crosses the ring's wrap
+    messages, left = run_tap(RATE, [*stopped, [2100, 1, 0.01], [2120, 1, 0.05]])
     assert left[0] == (2080 - 100) * 48
     assert messages[0][4] == pytest.approx(0.01 - 0.24)
 
@@ -338,8 +386,8 @@ def test_tap_sends_only_audio_it_observed():
 
 
 def test_tap_survives_a_stalled_start_at_192_khz_within_max_limits():
-    idle = [[ms, 0, 0] for ms in range(0, 200, 20)]
-    messages, left = run_tap(192000, [*idle, [1580, 1, 0.02]])
+    stopped = [[ms, 0, 0] for ms in range(0, 200, 20)]
+    messages, left = run_tap(192000, [*stopped, [1580, 1, 0.02]])
     assert left[0] == 80 * 192 and left[-1] == 1580 * 192 - 1
     # The receiver reads 4096 bytes. Max's udpsend allows 5096 per packet by default.
     assert max(len(packet(m[0], *map(float, m[1:]))) for m in messages) <= 4096
@@ -349,6 +397,182 @@ def test_tap_survives_a_stalled_start_at_192_khz_within_max_limits():
     assert len(messages) <= int(boxes["queue"]["text"].removeprefix("maxqueuesize "))
     links = [row["patchline"] for row in root["lines"]]
     assert {"source": ["queue", 0], "destination": ["udp", 0]} in links
+
+
+def playing_ticks(start_ms, count, beat, bpm):
+    return [[start_ms + 20 * i, 1, beat + i * 0.02 * bpm / 60] for i in range(count)]
+
+
+def encode(message):
+    return packet(message[0], *message[1:])
+
+
+def test_bpm_tempo_is_normalized_before_packet_beats():
+    """Live 12.4.17 at 136 BPM: plugsync~ reported 136.0, documented as samples per beat."""
+    ticks = playing_ticks(500, 60, 32.009033203125, 136)
+    messages, _ = run_tap(RATE, ticks, tempo=136.0)
+    spb = RATE * 60 / 136
+    # The second tick is the first one sent. Its 960 frames start at the first tick's beat.
+    assert messages[0][4] == pytest.approx(32.009033203125, abs=1e-6)
+    assert messages[1][4] == pytest.approx(32.009033203125 + 256 / spb, abs=1e-6)
+    assert messages[0][5] == pytest.approx(spb) and messages[0][6] == 136
+    stream = iter([encode(m) for m in messages])
+    sock = SimpleNamespace(settimeout=lambda _: None, recv=lambda _: next(stream))
+    data, _, source = section.streaming_window(sock, 1)
+    timing = source["timing"]
+    assert len(data) == RATE and timing["tempo_unit"] == "bpm" and not timing["issues"]
+    assert timing["measured_bpm"] == pytest.approx(136, abs=0.1)
+    w = section.Window(tuple(messages[0][1:3]), 32.1, 33.1, 136)
+    for m in messages:
+        w.receive(encode(m))
+    assert w.finish(ready())[2]["timing"]["tempo_unit"] == "bpm"
+
+
+def test_samples_per_beat_tempo_is_left_alone():
+    messages, _ = run_tap(RATE, playing_ticks(500, 3, 4, 136), tempo=RATE * 60 / 136)
+    assert messages[0][5] == messages[0][6] == pytest.approx(RATE * 60 / 136)
+
+
+@pytest.mark.parametrize("options", [{"tempo": 5.0}, {"flags": 8}])
+def test_unusable_host_timing_is_reported_with_its_values(options):
+    messages = run_script(RATE, playing_ticks(500, 2, 4, 120), **options)
+    assert messages[0][0] == "/almcp/2/error"
+    with pytest.raises(Invalid, match=r"tempo field .*PPQ 4\.04.*flags"):
+        section.decode(encode(messages[0]))
+
+
+def test_dsp_rate_wins_over_a_buffer_made_at_another_rate():
+    messages, left = run_tap(96000, playing_ticks(100, 4, 0, 120), buffer=44100)
+    assert messages[0][2] == 96000 and messages[0][8] == 44100
+    assert len(left) == 3 * 1920
+    # This buffer holds 919 ms at 96 kHz, so a 1 s stall has overwritten unread audio.
+    messages, left = run_tap(96000, [[100, 1, 0], [1100, 1, 2], [1120, 1, 2.04]], buffer=44100)
+    assert len(left) == 1920
+
+
+def test_old_tap_must_be_rebuilt():
+    with pytest.raises(Invalid, match="rebuild"):
+        section.decode(packet("/almcp/audio", *ID, 0, 32.0, 136.0, 0, 0))
+
+
+def test_wrong_mode_and_gap_messages_name_the_problem():
+    w = section.Window(ID, 0, 1, 120)
+    with pytest.raises(Invalid, match="Metrics Only"):
+        w.receive(levels(0))
+    w.receive(audio(0))
+    with pytest.raises(Invalid, match="expected packet 1, received 3"):
+        w.receive(audio(3))
+    w = section.Window(ID, 0, 1, 120)
+    with pytest.raises(Invalid, match="120.*130"):
+        w.receive(pcm(0, 0, RATE * 60 / 130, 0, 0, raw=130.0))
+    with pytest.raises(Invalid, match="Metrics Only"):
+        section.listen(
+            SimpleNamespace(settimeout=lambda _: None, recv=lambda _: idle(metrics=1)),
+            None,
+            {"tempo": 120},
+            0,
+            1,
+        )
+
+
+def collect(packets, seconds=0.5):
+    stream = iter(packets)
+    sock = SimpleNamespace(settimeout=lambda _: None, recv=lambda _: next(stream))
+    return section.metrics_window(sock, seconds)
+
+
+def test_max_metrics_match_the_host_analysis():
+    from abletonlivemcp.audio_analysis import metrics
+
+    messages = run_script(
+        RATE, playing_ticks(1000, 120, 8, 136), tempo=136.0, metrics=True, tone=[0.5, -0.25, 1000]
+    )
+    assert {m[0] for m in messages} == {"/almcp/2/levels"}
+    reply = collect([encode(m) for m in messages], 2)
+    got = reply["metrics"]
+    t = np.arange(2 * RATE) / RATE
+    wave = np.sin(2 * np.pi * 1000 * t)
+    want = metrics(np.stack((0.5 * wave, -0.25 * wave), axis=1), RATE)
+    for key in ("sample_peak_dbfs", "rms_dbfs", "crest_db", "correlation", "mono_change_db"):
+        assert got[key] == pytest.approx(want[key], abs=0.02), key
+    assert got["bands_dbfs"].keys() == want["bands_dbfs"].keys()
+    assert got["bands_dbfs"]["500-2000"] == pytest.approx(want["bands_dbfs"]["500-2000"], abs=0.05)
+    assert got["bands_dbfs"]["60-120"] is None or got["bands_dbfs"]["60-120"] < -80
+    assert got["spectral_centroid_hz"] == pytest.approx(1000, abs=2)
+    coverage = reply["source"]["coverage"]
+    assert coverage["distinct_frames"] == 2 * RATE and coverage["complete"]
+    assert not reply["source"]["timing"]["issues"]
+    json.dumps(reply, allow_nan=False)
+
+
+def test_max_metrics_count_distinct_frames_and_report_gaps():
+    packets = [levels(i) for i in range(30)]
+    packets[5:5] = [levels(4), levels(4)]  # repeated readings are not more audio
+    clean = collect(packets)["source"]
+    assert clean["coverage"]["distinct_frames"] == 24000 and clean["coverage"]["duplicates"] == 2
+    packets = [levels(i) for i in range(30) if i not in (7, 8)]
+    source = collect(packets)["source"]
+    assert source["coverage"]["missing_frames"] == 1920 and not source["coverage"]["complete"]
+    assert source["coverage"]["distinct_frames"] == 24000 - 1920
+    assert "sequence_gap" in source["timing"]["issues"]
+    wrap = 2**23 - 9600
+    assert collect([levels(i, wrap + i * 960) for i in range(30)])["source"]["coverage"]["complete"]
+
+
+def test_max_metrics_survive_bad_timing_but_say_so():
+    source = collect([levels(i, beat=3.0, raw=5.0, flags=8) for i in range(30)])["source"]
+    assert set(source["timing"]["issues"]) == {
+        "host_flags_incomplete",
+        "tempo_unusable",
+        "ppq_not_advancing",
+    }
+
+
+@pytest.mark.parametrize(
+    ("packets", "match"),
+    [
+        ([idle(metrics=1)], "idle"),
+        ([audio(0)], "Metrics Only"),
+        ([levels(3), levels(4), levels(0)], "restarted"),
+        ([levels(0), idle(metrics=1)], "stopped"),
+        ([levels(0, amplitude=1000)], "levels"),
+    ],
+)
+def test_max_metrics_reject_streams_they_cannot_measure(packets, match):
+    with pytest.raises(Invalid, match=match):
+        collect(packets)
+
+
+def test_silent_max_metrics_are_null():
+    result = collect([levels(i, amplitude=0.0) for i in range(30)])["metrics"]
+    assert result["rms_dbfs"] is None and result["correlation"] is None
+
+
+def test_metrics_only_tool_contract(monkeypatch):
+    from abletonlivemcp.errors import Invalid as Refused
+    from abletonlivemcp.tools import monitoring
+
+    for kwargs in ({}, {"max_tap": True, "reference": "a" * 32}):
+        with pytest.raises((Refused, Exception), match="metrics_only"):
+            monitoring.live_analyze_audio(1, metrics_only=True, **kwargs)
+    monkeypatch.setattr(monitoring, "capture_metrics", lambda seconds: {"seconds": seconds})
+    reply = monitoring.live_analyze_audio(1, max_tap=True, metrics_only=True)
+    assert reply["data"] == {"seconds": 1}
+
+
+def test_device_has_an_explicit_metrics_switch_and_dsp_rate():
+    root = max_device.patcher()["patcher"]
+    boxes = {row["box"]["id"]: row["box"] for row in root["boxes"]}
+    saved = boxes["metrics"]["saved_attribute_attributes"]["valueof"]
+    assert saved["parameter_longname"] == "Metrics Only" and saved["parameter_initial"] == [0]
+    links = [row["patchline"] for row in root["lines"]]
+    for src, outlet, dest, inlet in (
+        ("metrics", 0, "mode", 0),
+        ("mode", 0, "send", 0),
+        ("tick", 1, "dsp", 0),
+        ("dsp", 1, "pack", 5),
+    ):
+        assert {"source": [src, outlet], "destination": [dest, inlet]} in links
 
 
 def test_control_permissions():

@@ -383,7 +383,38 @@ def routable_tracks(song):
 def route_category(route):
     """Live's ``RoutingTypeCategory`` member name (``track``, ``invalid``, ...), else None."""
     category = peek(route, "category")
-    return None if category is None else str(category).rsplit(".", 1)[-1].lower()
+    if category is None:
+        return None
+    name = peek(category, "name")  # an int-like enum may print as its number
+    return str(name if isinstance(name, str) else category).rsplit(".", 1)[-1].lower()
+
+
+ATTACHED_HOPS = 4  # an attached object's canonical parents followed to reach its track
+
+
+def attached_position(rows, attached):
+    """Position in ``rows`` of the track a RoutingType's attached object is, or sits on (a
+    device or chain of that track). None when it cannot be tied to any of them."""
+    for _ in range(ATTACHED_HOPS):
+        if attached is None:
+            return None
+        pointer = peek(attached, "_live_ptr")
+        for n, (_sel, track) in enumerate(rows):
+            if _same(track, attached) or (pointer and peek(track, "_live_ptr") == pointer):
+                return n
+        attached = peek(attached, "canonical_parent")
+    return None
+
+
+def labelled_positions(rows, label):
+    """Positions in ``rows`` that a routing display name fits (``Name`` or ``3-Name``)."""
+    if not label:
+        return []
+    return [
+        n
+        for n, (sel, t) in enumerate(rows)
+        if label == t.name or (isinstance(sel, int) and label == f"{sel + 1}-{t.name}")
+    ]
 
 
 def routed_positions(rows, route):
@@ -393,15 +424,11 @@ def routed_positions(rows, route):
         return []
     attached = peek(route, "attached_object")
     if attached is not None:
-        return [n for n, (_sel, t) in enumerate(rows) if _same(t, attached)]
-    label = peek(route, "display_name")
-    if not label or route_category(route) not in (None, "track"):
+        at = attached_position(rows, attached)
+        return [] if at is None else [at]
+    if route_category(route) not in (None, "track"):
         return []
-    return [
-        n
-        for n, (sel, t) in enumerate(rows)
-        if label == t.name or (isinstance(sel, int) and label == f"{sel + 1}-{t.name}")
-    ]
+    return labelled_positions(rows, peek(route, "display_name"))
 
 
 def route_dependents(rows):

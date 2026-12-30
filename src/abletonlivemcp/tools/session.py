@@ -136,8 +136,8 @@ def live_meter_range(
     """Play beats start..end once (<= 30 s, audible) and sample the output meters of `tracks`
     together, Main always included (16 at most). Needs a stopped transport, no recording.
     Returns an operation: poll live_get_operation. ready = result.measurement; failed =
-    result.rejected (wrong position, user change, too few samples). Playhead and loop are
-    restored. Values are Live's 0..1 meter positions about 10 times a second, not dB."""
+    result.rejected (wrong start, user change, too few samples). Restores playhead, launch point
+    and loop. Samples Live's 0..1 meter positions at ~10 Hz, not dB."""
     params = {"start": start, "end": end, "tracks": tracks or [], "min_samples": min_samples}
     return _call("meter_range", {**params, "generation": _generation()})
 

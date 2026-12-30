@@ -415,6 +415,25 @@ def test_edits_that_cannot_be_restored_refuse_before_writing(edited):
     assert "rollback" not in _edit_clips(edited, (0, {"loop": [0, 2]}), reversible=False)
 
 
+def test_unreadable_after_failed_restore_preserves_original_failure(edited, monkeypatch):
+    from AbletonLiveMCP import arrangement_rollback
+
+    receipt = _edit_notes(edited, transpose={"semitones": 1})["rollback"]["receipt"]
+
+    def unreadable(*args):
+        raise LookupError("snapshot failed")
+
+    def fail(*args):
+        monkeypatch.setattr(arrangement_rollback, "_content", unreadable)
+        raise RuntimeError("original failure")
+
+    monkeypatch.setattr(Clip, "apply_note_modifications", fail)
+    out = _restore(edited, receipt)
+    assert out["error"] == "RuntimeError: write_failed"
+    preview = edited.dispatch(PREVIEW, {"receipt": receipt})
+    assert not preview["revertible"] and preview["clips"][0]["state"] == "unreadable"
+
+
 def test_a_failed_restore_keeps_a_receipt_that_can_be_tried_again(edited, monkeypatch):
     clip, before = edited.originals[0], _sound(edited.originals[0])
     receipt = _edit_notes(edited, transpose={"semitones": 1}, add=ADD)["rollback"]["receipt"]

@@ -578,6 +578,86 @@ def test_a_failed_recording_cleanup_is_unknown_and_keeps_the_guard(
     assert d("record", other)["operation"]["state"] == "pending" and song.record_mode
 
 
+def begin_recording(d, g, **params):
+    args = {"action": "arrangement_record", "value": True, "length": 2, **params}
+    return d("record", {"generation": g, **args})["operation"]["operation"]
+
+
+def test_a_running_recording_keeps_its_controls_and_refuses_the_rest(live):
+    """Only meter and cue tasks excluded transport writes, so a jump could move a recording."""
+    song, _a, d, g = live
+    song.history.append("edit")
+    song.stop_all_clips = lambda: None
+    op = begin_recording(d, g)
+    (scene,) = refs(d, {"kind": "scene", "scene": 0})
+    for method, params in (
+        ("transport", {"action": "jump_to", "beats": 30}),
+        ("transport", {"action": "play"}),
+        ("set_session", {"tempo": 90.0}),
+        ("undo", {}),
+        ("set_cue_points", {"cues": [], "add": [{"time": 8}]}),
+    ):
+        assert d(method, {"generation": g, **params})["code"] == "transport_busy", method
+    assert song.current_song_time == 0.0 and song.tempo == 120.0
+    launched = d("launch", {"action": "fire", "targets": [{"kind": "scene", "ref": scene}]})
+    assert launched["status"] == "complete"
+    assert "code" not in d("transport", {"generation": g, "action": "stop_all_clips"})
+    d.operations.tick()  # seen playing
+    assert d("transport", {"generation": g, "action": "stop"})["is_playing"] is False
+    d.operations.tick()  # a stopped recording ends at once
+    assert d.operations.get(op)["state"] == "ready" and not song.record_mode
+    assert d("transport", {"generation": g, "action": "play"})["is_playing"] is True
+
+
+def test_a_recording_starts_at_the_playhead_not_at_the_launch_position(live, monkeypatch):
+    song, _a, d, g = live
+    song.current_song_time, song.start_time = 8.0, 40.0
+
+    def start(self):
+        self.current_song_time, self.is_playing = self.start_time, True
+
+    monkeypatch.setattr(Song, "start_playing", start)
+    op = begin_recording(d, g)
+    assert not song.record_mode and not song.is_playing  # both positions are read back first
+    d.operations.tick()
+    assert song.record_mode and song.is_playing and song.current_song_time == 8.0
+    d.operations.tick()
+    song.current_song_time = 10.0
+    d.operations.tick()
+    snap = d.operations.get(op)
+    assert snap["state"] == "ready" and snap["result"]["recorded_beats"] == 2.0, snap
+    assert song.start_time == 40.0 and not song.record_mode and not song.is_playing
+
+
+def test_a_recording_that_starts_elsewhere_ends_at_once(live, monkeypatch):
+    song, _a, d, g = live
+    song.current_song_time, song.start_time = 8.0, 40.0
+
+    def start(self):
+        self.current_song_time, self.is_playing = 40.0, True
+
+    monkeypatch.setattr(Song, "start_playing", start)
+    op = begin_recording(d, g)
+    d.operations.tick()
+    d.operations.tick()
+    snap = d.operations.get(op)
+    assert snap["state"] == "unknown" and snap["reason"] == "wrong_start", snap
+    assert not song.record_mode and not song.is_playing and song.start_time == 40.0
+
+
+@pytest.mark.parametrize("field", ["current_song_time", "start_time"])
+def test_a_user_move_before_the_recording_starts_wins(live, monkeypatch, field):
+    song, _a, d, g = live
+    song.current_song_time, song.start_time = 8.0, 40.0
+    op = begin_recording(d, g)
+    setattr(song, field, 20.0)
+    clock = d.operations._clock() + 1.5
+    monkeypatch.setattr(d.operations, "_clock", lambda: clock)
+    d.operations.tick()
+    assert d.operations.get(op)["state"] == "failed"
+    assert not song.record_mode and not song.is_playing and getattr(song, field) == 20.0
+
+
 def test_trigger_session_record_is_not_exposed(live):
     """F3 (round 5): trigger_session_record ran unbounded, outside the operation and guard."""
     song, _a, d, g = live

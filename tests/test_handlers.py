@@ -445,6 +445,67 @@ def test_parameter_fingerprint_preserves_existing_references(env):
     assert check["results"][0]["valid"]
 
 
+@pytest.mark.parametrize("automated", [False, True])
+def test_parameter_receipt_over_mcp(env, monkeypatch, automated):
+    import asyncio
+
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+
+    from abletonlivemcp import server
+
+    song, _, dispatch = env
+    monkeypatch.setattr(server._bridge, "call", dispatch)
+    monkeypatch.setattr(server, "_writable", lambda *_: None)
+    params = song.tracks[0].devices[0].parameters
+    params[1].is_enabled = True
+    params[1].automation_state = int(automated)
+    tool = "live_set_device_parameters"
+    surface = MCPServer("restore-check")
+    surface.add_tool(server.tool(tool), name=tool)
+
+    async def run():
+        async with Client(surface) as client:
+            target = {"track": 0, "path": [0]}
+            settings = [{"parameter": q.name, "value": {"raw": 0.75}} for q in params]
+            edit = await client.call_tool(tool, {**target, "settings": settings})
+            assert not edit.is_error
+            result = edit.structured_content
+            if automated:
+                assert "rollback" not in result
+                assert result["rollback_unavailable"]["parameters"] == ["Macro"]
+                return
+            receipt = result["rollback"]["receipt"]
+            restored = await client.call_tool(tool, {**target, "restore": receipt})
+            assert not restored.is_error
+            data = restored.structured_content
+            assert data["status"] == "complete" and not data["problems"]
+            assert [q["actual_raw"] for q in data["results"]] == [0, 0.5]
+            assert [q.value for q in params] == [0.5, 0]
+
+    asyncio.run(run())
+
+
+def test_utility_gain_uses_exposed_output(env, monkeypatch):
+    from abletonlivemcp import server
+    from abletonlivemcp.models_devices import ParamWrite
+    from abletonlivemcp.tools import devices
+
+    song, _, dispatch = env
+    monkeypatch.setattr(server._bridge, "call", dispatch)
+    monkeypatch.setattr(server, "_writable", lambda *_: None)
+    dev = song.tracks[0].devices[0]
+    dev.class_name = "StereoGain"
+    q = dev.parameters[0]
+    q.name = "Output"
+    monkeypatch.setattr(q, "str_for_value", lambda v: f"{v} dB")
+    _, rows, missing = devices._named_params(0, [0], ["Gain"])
+    assert not missing and [r["name"] for r in rows] == ["Output"]
+    settings = [ParamWrite(parameter="Gain", value={"raw": 0.75})]
+    assert devices.live_set_device_parameters(0, [0], settings)["status"] == "complete"
+    assert q.value == 0.75
+
+
 def test_restore_parameter_receipt_guards_original_device_and_value(env, monkeypatch):
     from abletonlivemcp import server
     from abletonlivemcp.models_devices import ParamWrite

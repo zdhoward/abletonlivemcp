@@ -134,7 +134,7 @@ def play(ctx, _p, _t):
 
 
 def stop(ctx, _p, _t):
-    ctx.operations.check_transport(recovery=bool(ctx.song.is_playing))
+    ctx.operations.check_transport(recovery=bool(ctx.song.is_playing), recording=True)
     ctx.song.stop_playing()
     return {"is_playing": ctx.song.is_playing}
 
@@ -390,6 +390,10 @@ TRANSPORT = {
 }
 
 
+# Used while recording a take; none of them moves the playhead or changes the tempo.
+RECORDING_CONTROLS = ("stop", "stop_all_clips", "back_to_arranger")
+
+
 def transport(ctx, p, _t):
     action = p.get("action")
     entry = TRANSPORT.get(action) if isinstance(action, str) else None
@@ -400,7 +404,9 @@ def transport(ctx, p, _t):
     state = require(ctx, capability, tuple((song, m) for m in members))
     if action in ("jump_to", "jump_by"):
         _beats(p)  # validate before the write
-    ctx.operations.check_transport(recovery=action == "stop" and bool(song.is_playing))
+    # The ways back after a failed cleanup: stop a running transport, move a stopped playhead.
+    recovery = action == ("stop" if song.is_playing else "jump_to")
+    ctx.operations.check_transport(recovery, recording=action in RECORDING_CONTROLS)
     run(song, p)
     state_now = read_after(
         lambda: {

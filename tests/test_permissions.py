@@ -70,6 +70,27 @@ def test_deleting_cues_or_replacing_needs_delete_on_host_and_bridge(monkeypatch)
         assert denied.value.code == "permission_denied", method
 
 
+def test_a_revert_needs_delete_only_when_its_receipt_created_clips(monkeypatch):
+    tool, need = "live_revert_arrangement_clips", permissions.required_permissions
+    assert need(tool, {}, "restores") == {"edit"}
+    assert need(tool, {}, "deletes") == {"edit", "delete"}
+    assert need(tool, {}) == {"edit", "delete"}  # kind not read yet: fail closed
+    assert need(tool, {}, permissions.BEFORE_PLAN) == {"edit"}
+    assert need("live_delete", {}, "restores") == {"delete"}  # only a revert follows the kind
+    drop = {"cues": [{"action": "delete"}]}
+    assert need("live_set_cue_points", drop, "restores") == {"edit", "delete"}
+    config = {"read_only": False, "permissions": ["edit"]}
+    monkeypatch.setattr(server, "load_config", lambda: config)
+    server._writable(tool, {}, "restores")
+    for action in ("deletes", None, "anything else"):
+        with pytest.raises(server.ToolFailure, match="permission_denied.*delete"):
+            server._writable(tool, {}, action)
+    gate = safety.Safety(lambda: object(), policy=lambda: False, permissions=lambda: {"edit"})
+    gate.check_policy("restore_edited_arrangement_clips", {})  # the bridge agrees: edit only
+    with pytest.raises(safety.Refused):
+        gate.authorize("delete_created_arrangement_clips", {})
+
+
 def test_allowed_writes_are_audited_without_arguments(monkeypatch, caplog):
     config = {"read_only": False, "permissions": ["transport", "edit"]}
     monkeypatch.setattr(server, "load_config", lambda: config)

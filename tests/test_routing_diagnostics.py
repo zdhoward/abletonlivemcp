@@ -1,5 +1,6 @@
 """Routing diagnostics in get_tracks and the routing warnings of the delete confirmation."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -137,6 +138,86 @@ def test_group_bypass_ignores_a_route_that_still_reaches_the_group():
     diags = diagnose(group, kick, layer, stray)
     assert [codes(d) for d in diags[:4]] == [[], [], [], ["group_bypass"]]
     assert diags[1]["output"]["state"] == "group" and diags[2]["output"]["track"] == 1
+
+
+def _child(route, *others, parent="DRUMS"):
+    group = Track(parent, foldable=True)
+    kick = Track("Kick", group)
+    kick.output_routing_type = route(group) if callable(route) else route
+    return diagnose(group, kick, *others)[1]
+
+
+class Attached:
+    def __init__(self, parent=None, pointer=None):
+        self.canonical_parent, self._live_ptr = parent, pointer
+
+
+@pytest.mark.parametrize("label", ["DRUMS", "1-DRUMS"])
+@pytest.mark.parametrize("category", ["7", "none", "something_new"])
+def test_parent_label_with_an_unusual_category_is_the_group(label, category):
+    diag = _child(Route(label, category=category))
+    assert diag["output"]["state"] == "group" and codes(diag) == []
+    seen = diag["output"]["evidence"]
+    assert (seen["basis"], seen["category"]) == ("unique_parent_label", category)
+    assert (seen["parent"], seen["label_tracks"], seen["attached_class"]) == (0, [0], None)
+
+
+def test_attached_object_is_tied_to_the_group_by_pointer_or_owner():
+    def by_pointer(group):
+        group._live_ptr = 77
+        return Route("DRUMS", Attached(pointer=77), "7")
+
+    for route in (by_pointer, lambda g: Route("DRUMS", Attached(Attached(g)), "7")):
+        diag = _child(route)
+        assert diag["output"]["state"] == "group" and codes(diag) == []
+        assert diag["output"]["evidence"]["attached_track"] == 0
+
+
+@pytest.mark.parametrize(
+    ("route", "basis"),
+    [
+        (Route("DRUMS", Attached(), "7"), "unidentified_object"),
+        (Route("DRUMS", category="external"), "conflict"),
+        (Route("Elsewhere", category="7"), "unrecognized"),
+    ],
+)
+def test_an_unidentified_destination_is_unknown_and_never_a_bypass(route, basis):
+    diag = _child(route)
+    assert diag["output"]["state"] == "unknown" and codes(diag) == ["group_route_unknown"]
+    assert diag["output"]["evidence"]["basis"] == basis
+
+
+def test_an_ungrouped_unknown_output_is_described_without_an_issue():
+    track = Track("T")
+    track.output_routing_type = Route("Elsewhere", category="7")
+    diag = diagnose(track)[0]
+    assert diag["output"]["state"] == "unknown" and codes(diag) == []
+    assert diag["output"]["evidence"]["parent"] is None
+
+
+def test_a_label_shared_with_another_track_or_destination_stays_ambiguous():
+    diag = _child(Route("DRUMS", category="7"), Track("DRUMS"))
+    assert diag["output"]["state"] == "unknown" and codes(diag) == ["group_route_unknown"]
+    assert diag["output"]["evidence"]["label_tracks"] == [0, 2]
+    group = Track("DRUMS", foldable=True)
+    kick = Track("Kick", group)
+    kick.output_routing_type = Route("DRUMS", category="7")
+    kick.available_output_routing_types = [Route("DRUMS"), Route("DRUMS")]
+    assert codes(diagnose(group, kick)[1]) == ["group_route_unknown"]
+
+
+@pytest.mark.parametrize("route", [Route("Ext. Out", category="external"), Route("Master")])
+def test_a_known_destination_outside_the_group_is_still_a_bypass(route):
+    assert codes(_child(route)) == ["group_bypass"]
+
+
+def test_route_evidence_is_bounded_plain_data():
+    others = [Track("X" * 300) for _ in range(20)]
+    diag = _child(Route("X" * 300, Attached(), "7"), *others)
+    seen = diag["output"]["evidence"]
+    json.dumps(diag)
+    assert len(seen["label"]) == 120 and len(seen["label_tracks"]) == 8
+    assert seen["label_track_count"] == 20
 
 
 def test_healthy_set_returns_and_master_have_no_issues():

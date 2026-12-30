@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import time
+
 from ..errors import Invalid
 from ..models import (
     DELETE_ROUTES,
@@ -25,6 +27,7 @@ from ..models_control import (
     owner_kind,
 )
 from ..server import (
+    SETTLE_SECONDS,
     Plan,
     _call,
     _create,
@@ -79,8 +82,8 @@ def live_create_group(
     """Create a Group Track holding new midi/audio tracks by duplicating a seed: a top-level
     group, named exactly expect_name, whose only child is an empty track. Existing tracks
     cannot be added. The copy keeps that empty child last (`placeholder`). New names must be
-    unused. dry_run checks and returns the plan only. Not idempotent, no rollback: on a partial
-    receipt read `created` and `problems`. Tracks from index `shifted.from` move down."""
+    unused. dry_run previews. No retry or rollback. Inspect created and problems on partial.
+    awaiting_instrument lists silent MIDI tracks. Indices shift from shifted.from."""
     (seed,) = issue_refs([{"kind": "track", "track": seed_track, "expect_name": expect_name}])
     params = {
         "seed": seed["ref"],
@@ -88,7 +91,129 @@ def live_create_group(
         "name": name,
         "members": [m.model_dump() for m in members],
     }
-    return _untrusted(_call("preview_group" if dry_run else "create_group", params))
+    if dry_run:
+        return _untrusted(_call("preview_group", params))
+    return _untrusted(_settle_group_routes(_call("create_group", params)))
+
+
+_ROUTE_READS = 3  # read-only re-reads, one settle apart; Live resolves a new route a tick later
+
+
+def _wanted_output(row: dict) -> str:
+    return "main" if row.get("role") == "group" else "group"
+
+
+def _read_created(receipt: dict, created: list[dict]) -> tuple[str, list[dict]]:
+    """One read-only look at the tracks the call created -> ``(outcome, evidence rows)``.
+    ``changed``: the Set, the track count or a track's name, kind or parent is no longer what
+    the receipt recorded, so nothing read here can speak for those tracks."""
+    read = _call(
+        "get_tracks",
+        {
+            "tracks": [r["track"] for r in created],
+            "include": ["groups", "devices", "diagnostics"],
+        },
+    )
+    rows = [
+        {
+            "track": got["track"],
+            "name": got["name"],
+            "kind": got["kind"],
+            "group": got["group"],
+            "device_count": len(got["devices"]),
+            "output": got["diagnostics"]["output"],
+        }
+        for got in read["tracks"]
+    ]
+    same = (read["generation"], read["track_count"], len(rows)) == (
+        receipt["generation"],
+        receipt["track_count"],
+        len(created),
+    )
+    group = receipt["group"]["track"]
+    for want, got in zip(created, rows, strict=same):
+        parent = None if want["role"] == "group" else group
+        held = (want["track"], want["name"], want["kind"], parent)
+        same = same and held == (got["track"], got["name"], got["kind"], got["group"])
+    if not same:
+        return "changed", rows
+    for want, got in zip(created, rows, strict=True):
+        state = got["output"]["state"]
+        label = str((got["output"].get("evidence") or {}).get("label", "")).strip().casefold()
+        if state == _wanted_output(want):
+            got["verdict"] = "confirmed"
+        elif (
+            (want["role"], got["kind"], state) == ("member", "midi", "missing")
+            and got["device_count"] == 0
+            and label == "no output"
+        ):
+            got["verdict"] = "awaiting_instrument"
+        else:
+            got["verdict"] = "unresolved"
+    settled = all(got["verdict"] != "unresolved" for got in rows)
+    return ("confirmed" if settled else "unresolved"), rows
+
+
+def _settle_group_routes(receipt: dict) -> dict:
+    """Live can report a new track's output as missing in the tick that created it. When that
+    is all a partial receipt holds against the result, re-read the created tracks (read-only,
+    bounded) and promote the receipt only when every route is then proven. An empty MIDI track
+    has No Output until it gets an instrument: that is reported as ``awaiting_instrument``,
+    never as a route. Any other outcome returns the receipt as it was, plus ``followup``."""
+    created = receipt.get("created") or []
+    problems = receipt.get("problems") or []
+    transient = {
+        f"track {r['track']} outputs to missing, not {_wanted_output(r)}"
+        for r in created
+        if r.get("output") == "missing"
+    }
+    if (
+        receipt.get("status") != "partial"
+        or receipt.get("stopped_at") is not None
+        or receipt.get("readback_error")
+        or not receipt.get("group")
+        or not problems
+        or any(p not in transient for p in problems)
+    ):
+        return receipt
+    followup: dict = {"outcome": "unavailable", "attempts": 0, "tracks": []}
+    receipt["followup"] = followup
+    for attempt in range(1, _ROUTE_READS + 1):
+        time.sleep(SETTLE_SECONDS)
+        followup["attempts"] = attempt
+        try:
+            followup["outcome"], followup["tracks"] = _read_created(receipt, created)
+        except Exception as exc:  # noqa: BLE001 - the write happened; keep its receipt
+            followup["outcome"], followup["error"] = "unavailable", type(exc).__name__
+        if followup["outcome"] != "unresolved":
+            break
+    if followup["outcome"] != "confirmed":
+        return receipt
+    followup["initial"] = {
+        "status": receipt["status"],
+        "error": receipt["error"],
+        "problems": problems,
+    }
+    verdicts = {got["track"]: got for got in followup["tracks"]}
+    shown = [*created, receipt["group"], *receipt.get("members", []), receipt.get("placeholder")]
+    for row in shown:
+        got = verdicts.get(row["track"]) if row else None
+        if got is None:
+            continue
+        if got["verdict"] == "awaiting_instrument":
+            row["awaiting_instrument"] = True
+        else:
+            row["output"] = got["output"]["state"]
+    waiting = sorted(t for t, got in verdicts.items() if got["verdict"] == "awaiting_instrument")
+    if waiting:
+        receipt["awaiting_instrument"] = waiting
+        followup["note"] = (
+            f"tracks {waiting} are empty MIDI tracks in the new group: Live shows No Output "
+            "until an instrument is added, so their route to the group is not confirmed and "
+            "they make no sound"
+        )
+    receipt.update(status="complete", error=None, problems=[])
+    return receipt
 
 
 def _refs(edits, method: str) -> dict:

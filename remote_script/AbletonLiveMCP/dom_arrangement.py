@@ -67,7 +67,6 @@ CUE_SCOPE = 512
 CUE_ACTIONS = 8  # adds + deletes per call (one bounded operation)
 EPS = 1e-6
 MAX_TIME = 16384.0
-_CUE = {"op": None}  # the pending cue operation id (one at a time)
 
 
 def _sorted_clips(parent):
@@ -845,8 +844,8 @@ def set_cue_points(ctx, p, t):
         queue.append(("add", time_, name))
     if len(queue) > CUE_ACTIONS:
         raise Invalid(f"at most {CUE_ACTIONS} adds + deletes per call")
-    if (queue or jump is not None) and ctx.operations.blocking_task("meter_range") is not None:
-        raise Refused("transport_busy", "A meter range is using the transport")
+    if queue or jump is not None:  # a jump also puts back a playhead a failed cleanup left
+        ctx.operations.check_transport(recovery=not queue and not song.is_playing)
     if queue:
         require(ctx, "cue.edit", ((song, "set_or_delete_cue"), (song, "is_cue_point_selected")))
         if jump is not None:
@@ -863,14 +862,6 @@ def set_cue_points(ctx, p, t):
                 f"{STRETCH:g} beats past the song end each); one call supports {STEP_LIMIT}. "
                 "Move the playhead nearer, or split the call",
             )
-        pending = _CUE["op"]
-        if pending is not None:
-            try:
-                state = ctx.operations.get(pending)["state"]
-            except Refused:
-                state = None
-            if state == "pending":
-                raise Refused("operation_pending", f"cue operation {pending} is still pending")
 
     ops = [("rename", (c, n)) for c, n in renames]
     if jump is not None:
@@ -887,9 +878,7 @@ def set_cue_points(ctx, p, t):
             arg.jump()
             return {"action": "jump", "time": arg.time}
         step, finalize = _cue_task(ctx, arg, song.current_song_time, p)
-        snap = ctx.operations.start_task("cue_points", step, timeout=CUE_TIMEOUT, finalize=finalize)
-        _CUE["op"] = snap["operation"]
-        return snap
+        return ctx.operations.start_task("cue_points", step, timeout=CUE_TIMEOUT, finalize=finalize)
 
     return run_writes(ops, write)
 
@@ -899,7 +888,9 @@ METHODS = {
     "create_arrangement_clips": (create_arrangement_clips, WRITE, (("targets", "ref", "track"),)),
     "edit_arrangement_clips": (edit_arrangement_clips, WRITE, (("targets", "ref", "arr_clip"),)),
     "edit_arrangement_clips_reversible": (
-        edit_arrangement_clips, WRITE, (("targets", "ref", "arr_clip"),)
+        edit_arrangement_clips,
+        WRITE,
+        (("targets", "ref", "arr_clip"),),
     ),
     "set_cue_points": (set_cue_points, WRITE, (("cues", "cue", "cue"),)),
     "preview_created_arrangement_clips": (

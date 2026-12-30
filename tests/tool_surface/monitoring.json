@@ -6,13 +6,17 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
-  "description": "Measure a WAV/FLAC in AUDIO_ROOTS, the selected AUDIO_INPUT, or max_tap during playback.\nSupply a previous snapshot for equal-duration loudness-matched band deltas. No audio saved.\nExternal routing and matching musical positions must be verified separately.",
+  "description": "Measure a WAV/FLAC in AUDIO_ROOTS, the selected AUDIO_INPUT, or max_tap during playback.\nSupply a previous snapshot for equal-duration loudness-matched band deltas. No audio saved.\nExternal routing and matching musical positions must be verified separately.\nmetrics_only with max_tap reads levels and bands computed inside Max while the tap's\nMetrics Only switch is on. It has no LUFS, true peak, snapshot or comparison.",
   "inputSchema": {
    "properties": {
     "file": {
      "type": "string"
     },
     "max_tap": {
+     "default": false,
+     "type": "boolean"
+    },
+    "metrics_only": {
      "default": false,
      "type": "boolean"
     },
@@ -51,6 +55,9 @@
        "additionalProperties": true,
        "type": "object"
       },
+      "mode": {
+       "type": "string"
+      },
       "snapshot": {
        "type": "string"
       },
@@ -60,7 +67,6 @@
       }
      },
      "required": [
-      "snapshot",
       "source",
       "metrics"
      ],
@@ -128,6 +134,9 @@
        "additionalProperties": true,
        "type": "object"
       },
+      "mode": {
+       "type": "string"
+      },
       "snapshot": {
        "type": "string"
       },
@@ -137,7 +146,6 @@
       }
      },
      "required": [
-      "snapshot",
       "source",
       "metrics"
      ],

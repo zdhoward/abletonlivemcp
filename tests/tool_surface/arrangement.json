@@ -645,7 +645,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Revert one call made with reversible=True, by its rollback.receipt: delete the clips\nlive_create_arrangement_clips made, or restore the MIDI clips live_edit_arrangement_clips or\nlive_edit_notes changed (removed notes return with new note_ids, without MPE expression). A\nhuman first sees every clip and confirms. If any of them was edited, moved, replaced or\ndeleted since, or another Set is open, nothing is written. Other clips are never touched.\nNeeds the local delete permission; receipts end with the Live session.",
+  "description": "Revert one call made with reversible=True, by its rollback.receipt: delete the clips\nlive_create_arrangement_clips made, or restore the MIDI clips live_edit_arrangement_clips or\nlive_edit_notes changed (removed notes return with new note_ids, without MPE expression). A\nhuman first sees every clip and confirms. If any of them was edited, moved, replaced or\ndeleted since, or another Set is open, nothing is written. Other clips are never touched.\nNeeds edit and confirmation, plus delete for created clips. Session-only receipts.",
   "inputSchema": {
    "properties": {
     "receipt": {

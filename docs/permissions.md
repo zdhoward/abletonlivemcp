@@ -22,15 +22,17 @@ to false enables only the listed capabilities:
 | `files` | MIDI export and new Vital preset copies. MIDI import also requires `edit` |
 | `delete` | Deletion, with human form confirmation at the MCP layer (see below) |
 
-`live_revert_arrangement_clips` needs both `edit` and `delete` and a fresh confirmation.
+`live_revert_arrangement_clips` needs `edit` and fresh confirmation. Removing created
+clips also requires `delete`. Unknown receipt kinds require both permissions.
 The optional `live_check_confirmation` probe checks for an explicit boolean true. It works
 in read-only mode, makes no changes and grants no permission for later calls.
 
 Host audio analysis requires the monitoring toolset and explicit audio roots, a selected
 input or an enabled Max tap. Read-only mode allows measurements of existing playback.
 `live_analyze_section` starts playback, so requires transport permission. While Stream is on,
-the tap sends stereo samples during playback over unauthenticated UDP on 127.0.0.1:17943.
-The first packets can include up to 100 ms of buffered sound from before playback.
+the tap sends data over unauthenticated UDP on 127.0.0.1:17943. By default this includes
+stereo samples during playback and up to 100 ms of buffered sound from before playback.
+Enable Metrics Only before Stream to send measurements and timing without audio samples.
 Other local programs can receive or spoof this traffic. Turn Stream off after use.
 
 MIDI file roots grant no audio or preset access. Vital reads and copies are confined to

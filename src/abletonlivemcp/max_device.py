@@ -23,27 +23,33 @@ def patcher():
     def connect(src, outlet, dest, inlet):
         lines.append({"patchline": {"source": [src, outlet], "destination": [dest, inlet]}})
 
-    box("switch", "", 8, 10, 24, "live.toggle", True)
-    boxes[-1]["box"].update(
-        parameter_enable=1,
-        varname="Stream",
-        numinlets=1,
-        numoutlets=1,
-        saved_attribute_attributes={
-            "valueof": {
-                "parameter_longname": "Stream",
-                "parameter_shortname": "Stream",
-                "parameter_enum": ["Off", "On"],
-                "parameter_type": 2,
-                "parameter_mmax": 1,
-                "parameter_initial_enable": 1,
-                "parameter_initial": [0],
-                "parameter_modmode": 0,
-            }
-        },
-    )
+    def toggle(key, name, x, y):
+        """An automatable Live parameter that is off whenever the device loads."""
+        box(key, "", x, y, 24, "live.toggle", True)
+        boxes[-1]["box"].update(
+            parameter_enable=1,
+            varname=name,
+            numinlets=1,
+            numoutlets=1,
+            saved_attribute_attributes={
+                "valueof": {
+                    "parameter_longname": name,
+                    "parameter_shortname": name,
+                    "parameter_enum": ["Off", "On"],
+                    "parameter_type": 2,
+                    "parameter_mmax": 1,
+                    "parameter_initial_enable": 1,
+                    "parameter_initial": [0],
+                    "parameter_modmode": 0,
+                }
+            },
+        )
+
+    toggle("switch", "Stream", 8, 10)
+    toggle("metrics", "Metrics Only", 8, 68)
     box("title", "MCP Tap  |  Enable local stereo stream", 40, 10, 285, "comment", True)
     box("hint", "Enable ONE tap. Disable after measuring.", 8, 42, 300, "comment", True)
+    box("about", "Metrics Only  |  Send levels, no audio", 40, 68, 285, "comment", True)
     box("in", "plugin~", 8, 98, 80)
     box("out", "plugout~", 8, 390, 80)
     box("ring", "buffer~ ---tap 2000 2", 110, 98, 165)
@@ -51,8 +57,10 @@ def patcher():
     box("timer", "qmetro 20", 332, 98, 100)
     box("tick", "t b b", 332, 142, 70)
     box("clock", "plugsync~", 332, 193, 190)
+    box("dsp", "dspstate~", 455, 154, 80)
+    box("mode", "prepend metrics_only", 332, 260, 140)
     box("cursor", "snapshot~", 110, 211, 100)
-    box("pack", "pack 0. 0 0. 0. 0", 110, 260, 200)
+    box("pack", "pack 0. 0 0. 0. 0 0.", 110, 260, 200)
     box("send", "js MCP-Tap.js ---tap", 110, 311, 175)
     box("udp", f"udpsend 127.0.0.1 {PORT}", 110, 374, 210)
     box("reset", "reset", 455, 99, 56, "message")
@@ -67,6 +75,10 @@ def patcher():
     connect("reset", 0, "send", 0)
     connect("timer", 0, "tick", 0)
     connect("tick", 1, "clock", 0)
+    connect("tick", 1, "dsp", 0)
+    connect("dsp", 1, "pack", 5)
+    connect("metrics", 0, "mode", 0)
+    connect("mode", 0, "send", 0)
     connect("tick", 0, "cursor", 0)
     connect("write", 0, "cursor", 0)
     connect("cursor", 0, "pack", 0)
@@ -88,7 +100,10 @@ def patcher():
             "rect": [0, 0, 600, 450],
             "openinpresentation": 1,
             "devicewidth": 325,
-            "parameters": {"switch": ["Stream", "Stream", 0]},
+            "parameters": {
+                "switch": ["Stream", "Stream", 0],
+                "metrics": ["Metrics Only", "Metrics Only", 0],
+            },
             "boxes": boxes,
             "lines": lines,
         }

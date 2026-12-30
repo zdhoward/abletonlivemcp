@@ -571,14 +571,14 @@ def get_clip(ctx, p):
 
 
 def fire_clip(ctx, _p, t):
-    ctx.operations.check_transport()
+    ctx.operations.check_transport(recording=True)
     clip = t["clip"].obj
     clip.fire()
     return clip_row(clip)
 
 
 def stop_clip(ctx, _p, t):
-    ctx.operations.check_transport()
+    ctx.operations.check_transport(recording=True)
     clip = t["clip"].obj
     clip.stop()
     return clip_row(clip)

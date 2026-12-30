@@ -6,7 +6,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Create a Group Track holding new midi/audio tracks by duplicating a seed: a top-level\ngroup, named exactly expect_name, whose only child is an empty track. Existing tracks\ncannot be added. The copy keeps that empty child last (`placeholder`). New names must be\nunused. dry_run checks and returns the plan only. Not idempotent, no rollback: on a partial\nreceipt read `created` and `problems`. Tracks from index `shifted.from` move down.",
+  "description": "Create a Group Track holding new midi/audio tracks by duplicating a seed: a top-level\ngroup, named exactly expect_name, whose only child is an empty track. Existing tracks\ncannot be added. The copy keeps that empty child last (`placeholder`). New names must be\nunused. dry_run previews. No retry or rollback. Inspect created and problems on partial.\nawaiting_instrument lists silent MIDI tracks. Indices shift from shifted.from.",
   "inputSchema": {
    "$defs": {
     "GroupMember": {

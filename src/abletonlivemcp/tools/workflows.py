@@ -60,7 +60,9 @@ def _step(position: str, value, table: dict) -> dict:
 
 
 def _stage(kind: str, given: dict) -> dict:
-    """One exact stock device stage, using parameter names measured on Live 12.2."""
+    """One exact stock device stage, using parameter names measured on Live 12.2. The build finds
+    Utility's "Gain" on the loaded device, which newer versions call "Output"
+    (chain.CONTROL_ROLES)."""
     if kind in ("low_cut", "high_cut"):
         band, shape = (1, "High Pass 12dB") if kind == "low_cut" else (8, "Low Pass 12dB")
         return {
@@ -167,8 +169,14 @@ def _group_warnings(group: dict) -> list[str]:
     bypass = [i["track"] for i in group["issues"] if i["code"] == "group_bypass"]
     if bypass:
         out.append(
-            f"tracks {bypass} bypass the group (group_bypass): its inserts will not process them. "
+            f"tracks {bypass} bypass their immediate parent (group_bypass). "
             "Agree on any routing change first"
+        )
+    unknown = [i["track"] for i in group["issues"] if i["code"] == "group_route_unknown"]
+    if unknown:
+        out.append(
+            f"Unresolved group routing on tracks {unknown} (group_route_unknown). "
+            "Check output.evidence before assuming which inserts process these tracks."
         )
     return out
 

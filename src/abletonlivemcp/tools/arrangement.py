@@ -175,7 +175,7 @@ def live_revert_arrangement_clips(receipt: RollbackReceipt) -> dict:
     live_edit_notes changed (removed notes return with new note_ids, without MPE expression). A
     human first sees every clip and confirms. If any of them was edited, moved, replaced or
     deleted since, or another Set is open, nothing is written. Other clips are never touched.
-    Needs the local delete permission; receipts end with the Live session."""
+    Needs edit and confirmation, plus delete for created clips. Session-only receipts."""
     plan = confirmed_plan()
     if plan is None:
         raise Invalid("a revert needs a human confirmation")

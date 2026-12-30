@@ -13,7 +13,7 @@ from AbletonLiveMCP import dom_meter  # noqa: E402
 from AbletonLiveMCP.handlers import make_dispatch  # noqa: E402
 from AbletonLiveMCP.safety import Safety  # noqa: E402
 
-MARKER = 417.0  # where Live's own start position sits: start_playing resumes there
+MARKER = 417.0  # where Live's own launch position sits: a seek leaves it behind
 
 
 class Track:
@@ -43,14 +43,15 @@ class Song:
         for t in [*self.tracks, *self.return_tracks, self.master_track]:
             t.song = self
         self.scenes, self.cue_points = [], []
-        self.resume_at = None  # a Live whose continue_playing ignores the playhead
+        self.start_time = MARKER
+        self.resume_at = None  # a Live that starts here whatever its launch position reads
 
     def start_playing(self):
-        self.current_song_time, self.is_playing = MARKER, True
+        at = self.start_time if self.resume_at is None else self.resume_at
+        self.current_song_time, self.is_playing = at, True
 
-    def continue_playing(self):
-        if self.resume_at is not None:
-            self.current_song_time = self.resume_at
+    def continue_playing(self):  # Live 12.4.17: a seek does not move where this resumes
+        self.current_song_time = getattr(self, "start_time", self.current_song_time)
         self.is_playing = True
 
     def stop_playing(self):
@@ -141,7 +142,7 @@ def test_play_that_resumes_at_417_instead_of_100_is_rejected(rig):
 def test_a_seek_live_ignores_is_rejected_without_playing(rig, monkeypatch):
     stuck = property(lambda s: 8.0, lambda s, v: None)
     monkeypatch.setattr(Song, "current_song_time", stuck, raising=False)
-    monkeypatch.setattr(Song, "continue_playing", lambda s: pytest.fail("played"))
+    monkeypatch.setattr(Song, "start_playing", lambda s: pytest.fail("played"))
     rig.begin()
     rejected(rig.run(), "wrong_seek")
 
@@ -263,7 +264,7 @@ def test_too_few_samples_and_gaps_are_rejected(rig):
 
 
 def test_playback_that_never_starts_or_never_arrives_times_out(rig, monkeypatch):
-    monkeypatch.setattr(Song, "continue_playing", lambda s: None)
+    monkeypatch.setattr(Song, "start_playing", lambda s: None)
     rig.begin()
     rejected(rig.run(), "not_started")
     assert rig.song.current_song_time == 8.0
@@ -536,3 +537,169 @@ def test_host_tool_sends_the_range_and_generation(monkeypatch):
             {"start": 100, "end": 104, "tracks": [0, "master"], "min_samples": 5, "generation": 7},
         )
     ]
+
+
+def launch_state(snap):
+    result = snap["result"]
+    return result.get("cleanup", {}).get("result", result)["restored"]["launch_position"]["state"]
+
+
+def test_the_launch_position_is_used_and_put_back(rig):
+    rig.begin()
+    rig.sampling()
+    assert rig.song.start_time == 100.0
+    snap = rig.run()
+    assert snap["state"] == "ready", snap
+    assert rig.song.start_time == MARKER and rig.song.current_song_time == 8.0
+    assert launch_state(snap) == "restored"
+
+
+def test_a_live_without_a_launch_position_continues_from_the_playhead(rig):
+    del rig.song.start_time
+    rig.begin()
+    snap = rig.run()
+    assert snap["state"] == "ready" and "launch_position" not in snap["result"]["restored"], snap
+
+
+def test_a_launch_position_live_overrides_is_rejected_without_playing(rig, monkeypatch):
+    del rig.song.start_time
+    monkeypatch.setattr(Song, "start_time", property(lambda s: 0.0, lambda s, v: None), False)
+    monkeypatch.setattr(Song, "start_playing", lambda s: pytest.fail("played"))
+    rig.begin()
+    rejected(rig.run(), "wrong_launch_position")
+    assert rig.song.current_song_time == 8.0
+
+
+def lagging_launch(rig, monkeypatch):
+    """A launch position that reads back one tick after it was written."""
+    del rig.song.start_time
+    at, asked, tick = [MARKER], [], rig.d.operations.tick
+    monkeypatch.setattr(
+        Song, "start_time", property(lambda s: at[0], lambda s, v: asked.append(v)), False
+    )
+
+    def settle_first():
+        if asked:
+            at[0] = asked.pop()
+        tick()
+
+    monkeypatch.setattr(rig.d.operations, "tick", settle_first)
+    return at
+
+
+def test_a_launch_position_that_applies_late_is_waited_for(rig, monkeypatch):
+    at = lagging_launch(rig, monkeypatch)
+    rig.begin()
+    snap = rig.run()
+    assert snap["state"] == "ready" and at[0] == MARKER, snap
+
+
+def test_a_launch_position_the_user_moved_is_kept_and_the_rest_restored(rig):
+    rig.song.loop, rig.song.loop_start, rig.song.loop_length = True, 96.0, 6.0
+    rig.begin()
+    rig.sampling()
+    rig.song.start_time = 64.0
+    snap = rig.run()
+    assert snap["state"] == "ready" and launch_state(snap) == "left_to_user", snap
+    assert rig.song.start_time == 64.0 and rig.song.current_song_time == 8.0 and rig.song.loop
+
+
+def test_a_refused_launch_position_does_not_stop_the_other_returns(rig, monkeypatch):
+    rig.song.loop, rig.song.loop_start, rig.song.loop_length = True, 96.0, 6.0
+    rig.begin()
+    rig.sampling()
+
+    def refuse(self, value):
+        raise ValueError("D:/Music/someone/private.als")
+
+    del rig.song.start_time
+    monkeypatch.setattr(Song, "start_time", property(lambda s: 100.0, refuse), raising=False)
+    snap = rig.run()
+    assert snap["reason"] == "cleanup_failed" and "private" not in json.dumps(snap), snap
+    assert launch_state(snap) == "not_restored"
+    assert rig.song.current_song_time == 8.0 and rig.song.loop and not rig.song.is_playing
+    # Nothing here could move it, so it must not lock the transport.
+    assert rig.d("transport", {"generation": rig.gen, "action": "play"})["is_playing"] is True
+
+
+@pytest.mark.parametrize("carried", ["playhead", "launch"])
+def test_positions_that_carry_each_other_both_come_back(rig, monkeypatch, carried):
+    at = {"playhead": 8.0, "launch": MARKER}
+    del rig.song.current_song_time, rig.song.start_time
+
+    def prop(name):
+        def write(song, value):
+            at[name] = value
+            if name != carried and not song.is_playing:
+                at[carried] = value
+
+        return property(lambda s: at[name], write)
+
+    monkeypatch.setattr(Song, "current_song_time", prop("playhead"), raising=False)
+    monkeypatch.setattr(Song, "start_time", prop("launch"), raising=False)
+    rig.begin()
+    snap = rig.run()
+    assert snap["state"] == "ready" and at == {"playhead": 8.0, "launch": MARKER}, snap
+
+
+@pytest.mark.parametrize("ending", ["tick", "disconnect"])
+@pytest.mark.parametrize("playing", [True, False])
+def test_a_user_seek_during_startup_wins(rig, ending, playing):
+    rig.begin()
+    rig.until(lambda _s: rig.song.is_playing)
+    rig.song.current_song_time, rig.song.is_playing = 50.0, playing
+    if ending == "disconnect":
+        rig.d.operations.invalidate()
+        snap = rig.snap()
+    else:
+        snap = rejected(rig.run(), "position_jump")
+    assert 50.0 <= rig.song.current_song_time < 51 and not rig.song.is_playing, snap
+    assert rig.song.start_time == MARKER
+
+
+def test_a_user_seek_before_playback_wins(rig):
+    rig.begin()
+    rig.tick()
+    rig.song.current_song_time = 50.0
+    rejected(rig.run(), "wrong_seek")
+    assert rig.song.current_song_time == 50.0 and rig.song.start_time == MARKER
+
+
+def test_a_wrong_start_is_still_put_back_by_the_finalizer(rig):
+    rig.song.resume_at = MARKER
+    rig.begin()
+    rig.until(lambda _s: rig.song.is_playing)
+    rig.d.operations.invalidate()
+    assert rig.song.current_song_time == 8.0 and rig.song.start_time == MARKER
+
+
+def test_a_playhead_that_did_not_come_back_can_be_moved_with_jump_to(rig, monkeypatch):
+    rig.begin()
+    rig.sampling()
+    refuse_playhead(monkeypatch, rig.song)
+    stall(rig)
+    monkeypatch.undo()
+    rig.song.current_song_time = 104.0
+    rig.d.operations.prior(rig.op).hold.__self__.parked = 104.0
+    write = {"generation": rig.gen}
+    assert rig.d("transport", {**write, "action": "play"})["code"] == "transport_busy"
+    assert "code" not in rig.d("transport", {**write, "action": "jump_to", "beats": 8})
+    assert rig.d("transport", {**write, "action": "play"})["is_playing"] is True
+
+
+def test_recording_and_capture_are_refused_while_measuring(rig):
+    rig.song.can_capture_midi = True
+    rig.song.capture_midi = lambda _d: pytest.fail("captured")
+    rig.begin()
+    rig.sampling()
+    on = {"action": "arrangement_record", "value": True, "length": 2}
+    for params in (on, {"action": "capture_midi"}):
+        assert rig.d("record", {"generation": rig.gen, **params})["code"] == "transport_busy"
+    assert not rig.song.record_mode and rig.run()["state"] == "ready"
+
+
+def test_a_measurement_is_refused_while_recording(rig):
+    on = {"action": "arrangement_record", "value": True, "length": 2}
+    assert "code" not in rig.d("record", {"generation": rig.gen, **on})
+    refused = rig.d("meter_range", {"generation": rig.gen, "start": 100, "end": 104})
+    assert refused["code"] == "transport_busy", refused

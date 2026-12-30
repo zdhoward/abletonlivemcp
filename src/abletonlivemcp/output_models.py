@@ -449,7 +449,8 @@ def _untrusted(name: str, payload: Any) -> type:
 
 @open_output
 class AudioAnalysis(TypedDict):
-    snapshot: str
+    snapshot: NotRequired[str]
+    mode: NotRequired[str]
     source: Row
     metrics: Row
     comparison: NotRequired[Row]

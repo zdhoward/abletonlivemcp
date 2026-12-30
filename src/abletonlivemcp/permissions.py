@@ -49,7 +49,23 @@ def deletes(tool: str, args: dict | None) -> bool:
     return entry is not None and args is not None and bool(entry[0](args))
 
 
-def required_permissions(tool: str, args: dict | None = None) -> frozenset[str]:
+REVERT = "live_revert_arrangement_clips"
+# The ``action`` a revert is checked with before its receipt was read in Live: enough to reach
+# the preview (a read), never enough to write.
+BEFORE_PLAN = "before_plan"
+
+
+def required_permissions(
+    tool: str, args: dict | None = None, action: str | None = None
+) -> frozenset[str]:
+    """``action`` is what the plan read in Live says this call does ("deletes" or "restores").
+    Only a revert depends on it: its receipt kind is known to the bridge alone, so restoring
+    edited MIDI needs "edit" and deleting created clips needs "delete" too, as the bridge
+    enforces. An unread or unknown action counts as deleting."""
+    if tool == REVERT:
+        if action in ("restores", BEFORE_PLAN):
+            return frozenset({"edit"})
+        return frozenset({"edit", "delete"})
     if tool == "live_delete":
         return frozenset({"delete"})
     if tool in {

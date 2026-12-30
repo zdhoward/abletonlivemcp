@@ -25,7 +25,9 @@ from .dom_common import (
     _index,
     _number,
     _same,
+    attached_position,
     for_deletion,
+    labelled_positions,
     owner_node,
     position_of,
     read_after,
@@ -60,6 +62,9 @@ DB_TOLERANCE = 0.05
 BISECT_STEPS = 16
 SLOT_LIMIT = 64
 ROUTING_LIMIT = 32
+EVIDENCE_TEXT, EVIDENCE_TRACKS = 120, 8  # bounds of one output's routing evidence
+FOREIGN_CATEGORIES = ("external", "rewire", "resampling")  # not a track of this Set
+MAIN_LABELS = ("master", "main")
 _DB = re.compile(r"^\s*(-?inf|-?\d+(?:\.\d+)?)\s*dB\s*$")
 
 
@@ -224,7 +229,7 @@ class _Diagnostics:
 
     def __init__(self, song):
         self.master = song.master_track
-        self.rows = routable_tracks(song)
+        self.rows, self._resolved = routable_tracks(song), {}
         self.dependents = route_dependents(self.rows)
         names = {}
         for sel, track in self.rows:
@@ -234,33 +239,91 @@ class _Diagnostics:
     def _output(self, track):
         """``(state, position)``: where the output goes, and the target's position in ``rows``
         when it is exactly one track."""
+        return self._resolve(track)[:2]
+
+    def _resolve(self, track):
+        """``(state, position, basis)``, cached for this call. ``basis`` names what decided it."""
+        held = self._resolved.get(id(track))
+        if held is None:  # the entry keeps the track alive, so its id is not reused
+            held = self._resolved[id(track)] = (track, self._read_output(track))
+        return held[1]
+
+    def _read_output(self, track):
         route = _get(track, "output_routing_type")
         if route is None:
-            return "unknown", None
-        label = str(_get(route, "display_name") or "").strip().lower()
-        category = route_category(route)
-        if label == "sends only":
-            return "sends_only", None
-        if category == "invalid" or label in ("", "no output"):
-            return "missing", None
-        found = routed_positions(self.rows, route)
-        at = found[0] if len(found) == 1 else None
+            return "unknown", None, "unreadable"
+        raw = str(_get(route, "display_name") or "")
+        label, category = raw.strip().lower(), route_category(route)
         group = _get(track, "group_track")
-        if group is not None and (
-            category == "parent_group_track"
-            or label == "group"
-            or (at is not None and _same(self.rows[at][1], group))
-        ):
-            return "group", None
-        if found:
-            return "track", at
-        if category == "master" or _same(_get(route, "attached_object"), self.master):
-            return "main", None
-        return ("main" if label in ("master", "main") else "other"), None
+        if label == "sends only":
+            return "sends_only", None, "label"
+        if category == "invalid" or label in ("", "no output"):
+            return "missing", None, "label"
+        attached = _get(route, "attached_object")
+        at = attached_position(self.rows, attached)
+        if at is not None:
+            if group is not None and _same(self.rows[at][1], group):
+                return "group", None, "attached_object"
+            if category == "parent_group_track":
+                return "unknown", None, "conflict"
+            return "track", at, "attached_object"
+        if attached_position([("master", self.master)], attached) is not None:
+            return "main", None, "attached_object"
+        if category == "parent_group_track":
+            return ("unknown" if group is None else "group"), None, "category"
+        if category == "master":
+            return "main", None, "category"
+        named = labelled_positions(self.rows, raw)
+        parent = group is not None and any(_same(self.rows[n][1], group) for n in named)
+        if category in FOREIGN_CATEGORIES:
+            # labelled like the parent but declared to leave the Set: neither is established
+            return ("unknown", None, "conflict") if parent else ("other", None, "category")
+        if attached is not None:
+            return "unknown", None, "unidentified_object"
+        if category in (None, "track") and named:
+            if len(named) > 1:
+                return "track", None, "ambiguous_label"
+            return ("group", None, "label") if parent else ("track", named[0], "label")
+        if parent:
+            # a category this script does not know: only a label nothing else shares counts
+            if len(named) > 1 or label in MAIN_LABELS or self._destinations(track, raw) > 1:
+                return "unknown", None, "ambiguous_label"
+            return "group", None, "unique_parent_label"
+        if not named and group is not None and label == "group":
+            return "group", None, "label"
+        if not named and label in MAIN_LABELS:
+            return "main", None, "label"
+        return "unknown", None, "unrecognized"
+
+    @staticmethod
+    def _destinations(track, label):
+        """How many of the track's available outputs carry ``label`` (0: list unreadable)."""
+        available = _get(track, "available_output_routing_types", ()) or ()
+        return sum(1 for r in available if _get(r, "display_name") == label)
+
+    def _evidence(self, track):
+        """What the output verdict rests on: plain, bounded data, never a Live object."""
+        route = _get(track, "output_routing_type")
+        label = str(_get(route, "display_name") or "")
+        category, attached = route_category(route), _get(route, "attached_object")
+        kind = None if attached is None else type(attached).__name__[:EVIDENCE_TEXT]
+        at = attached_position(self.rows, attached)
+        named = [self.rows[n][0] for n in labelled_positions(self.rows, label)]
+        parent = attached_position(self.rows, _get(track, "group_track"))
+        return {
+            "basis": self._resolve(track)[2],
+            "label": label[:EVIDENCE_TEXT],
+            "category": None if category is None else category[:EVIDENCE_TEXT],
+            "attached_class": kind,
+            "attached_track": None if at is None else self.rows[at][0],
+            "parent": None if parent is None else self.rows[parent][0],
+            "label_tracks": named[:EVIDENCE_TRACKS],
+            "label_track_count": len(named),
+        }
 
     def _reaches_group(self, track):
         """Whether the output arrives at the track's own group, directly or through tracks in
-        between. None when a hop cannot be identified."""
+        between. None when a hop cannot be identified (unknown, not a bypass)."""
         group = _get(track, "group_track")
         for _ in range(len(self.rows) + 1):
             state, at = self._output(track)
@@ -286,6 +349,9 @@ class _Diagnostics:
         output = {"state": state}
         if at is not None:
             output["track"] = self.rows[at][0]
+        grouped = _get(track, "group_track") is not None
+        if (grouped or state == "unknown") and _get(track, "output_routing_type") is not None:
+            output["evidence"] = self._evidence(track)
         if state == "sends_only":
             sends = list(_get(_get(track, "mixer_device"), "sends", ()) or ())
             up = [i for i, s in enumerate(sends) if s.value > s.min]
@@ -296,12 +362,16 @@ class _Diagnostics:
                 issue("sends_only_silent", "output is Sends Only and every send is down: silent")
         elif state == "missing":
             issue("missing_output", "the track has no working output destination")
-        if (
-            _get(track, "group_track") is not None
-            and state not in ("missing", "unknown")
-            and self._reaches_group(track) is False
-        ):
-            issue("group_bypass", "the output does not pass through the track's own group")
+        if grouped and state != "missing":
+            reaches = self._reaches_group(track)
+            if reaches is False:
+                issue("group_bypass", "the output does not pass through the track's own group")
+            elif reaches is None:
+                issue(
+                    "group_route_unknown",
+                    "cannot tell whether the output passes through the track's own group; this "
+                    "is not evidence of a bypass",
+                )
 
         position = next(n for n, (_sel, t) in enumerate(self.rows) if _same(t, track))
         consumers = [d for d in self.dependents[position] if d["via"] == "input"]
@@ -576,10 +646,15 @@ def _seed_placeholder(song, seed):
         if problem:
             raise _seed_refusal(what, problem)
     routes = _Diagnostics(song)
-    if routes._output(seed)[0] != "main":
-        raise _seed_refusal("the seed", "does not output to Main")
-    if routes._output(child)[0] != "group":
-        raise _seed_refusal("the seed's child", "does not output to its group")
+    for track, what, wanted, where in (
+        (seed, "the seed", "main", "Main"),
+        (child, "the seed's child", "group", "its group"),
+    ):
+        state, _at, basis = routes._resolve(track)
+        if state == "unknown":
+            raise _seed_refusal(what, f"cannot be confirmed to output to {where} ({basis})")
+        if state != wanted:
+            raise _seed_refusal(what, f"does not output to {where}")
     source = _get(child, "input_routing_type")
     if routed_positions(routes.rows, source) or route_category(source) == "track":
         raise _seed_refusal("the seed's child", "takes its input from another track")
