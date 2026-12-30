@@ -528,6 +528,30 @@ def test_max_metrics_count_distinct_frames_and_report_gaps():
     assert collect([levels(i, wrap + i * 960) for i in range(30)])["source"]["coverage"]["complete"]
 
 
+def test_metrics_reject_restart_even_if_first_packet_is_lost():
+    packets = [levels(i) for i in range(10)] + [levels(i) for i in range(1, 35)]
+    with pytest.raises(Invalid, match="restarted"):
+        collect(packets)
+
+
+def test_metrics_reject_rewound_frames_even_with_increasing_sequence():
+    packets = [levels(0, frames=4800)] + [levels(i) for i in range(1, 35)]
+    with pytest.raises(Invalid, match="restarted"):
+        collect(packets)
+
+
+def test_metrics_measure_tempo_across_loop_boundaries():
+    packets = [levels(i, beat=(3.5 + i * 0.04) % 4) for i in range(210)]
+    timing = collect(packets, 4.0)["source"]["timing"]
+    assert timing["measured_bpm"] == pytest.approx(120, abs=0.01)
+    assert timing["issues"] == ["ppq_loop_or_jump"]
+
+
+def test_one_metrics_packet_cannot_measure_ppq_progress():
+    timing = collect([levels(0, frames=24000)])["source"]["timing"]
+    assert timing["measured_bpm"] is None and not timing["issues"]
+
+
 def test_max_metrics_survive_bad_timing_but_say_so():
     source = collect([levels(i, beat=3.0, raw=5.0, flags=8) for i in range(30)])["source"]
     assert set(source["timing"]["issues"]) == {

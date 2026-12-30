@@ -77,6 +77,8 @@ class Timing:
     def __init__(self, rate):
         self.rate = rate
         self.first = self.last = None
+        self.progress_frames = 0
+        self.progress_beats = 0.0
         self.issues = []
 
     def issue(self, name):
@@ -88,6 +90,12 @@ class Timing:
             self.first = (frame, beat)
             self.spb, self.raw = spb, raw
             self.flags, self.buffer_rate = int(flags), int(buffer_rate)
+        elif beat < self.last[1]:
+            # PPQ can wrap in a loop. Exclude only the discontinuous interval.
+            self.issue("ppq_loop_or_jump")
+        else:
+            self.progress_frames += frame - self.last[0]
+            self.progress_beats += beat - self.last[1]
         self.last = (frame, beat)
         if int(flags) & HOST_FLAGS != HOST_FLAGS:
             self.issue("host_flags_incomplete")
@@ -98,8 +106,7 @@ class Timing:
 
     def report(self):
         """Call once, when the window is complete."""
-        frames = self.last[0] - self.first[0]
-        beats = self.last[1] - self.first[1]
+        frames, beats = self.progress_frames, self.progress_beats
         measured = None
         if frames > 0 and beats > 0:
             measured = 60 * self.rate * beats / frames
@@ -107,7 +114,7 @@ class Timing:
             tolerance = 0.005 + 0.07 * self.rate / frames
             if self.spb > 0 and abs(measured * self.spb / (60 * self.rate) - 1) > tolerance:
                 self.issue("ppq_disagrees_with_tempo")
-        else:
+        elif frames > 0:
             self.issue("ppq_not_advancing")
         return {
             "tempo_field": round(self.raw, 4),
@@ -389,6 +396,7 @@ class Levels:
         self.timing = Timing(self.rate)
         self.position = None  # stream position expected next
         self.elapsed = self.frames = self.missing = self.duplicates = 0
+        self.last_packet = None
         self.peaks = [0.0, 0.0]
         self.sums = [0.0, 0.0, 0.0]  # left squared, right squared, left times right
         self.blocks = 0
@@ -406,17 +414,18 @@ class Levels:
         ):
             raise Invalid("Invalid MCP Tap levels")
         if self.position is not None:
-            if seq == 0 and position == 0:
-                raise Invalid("MCP Tap restarted during the measurement. Retry")
-            gap = int(position - self.position) % POSITION_WRAP
-            if gap >= POSITION_WRAP // 2:
+            if values == self.last_packet:
                 self.duplicates += 1
                 return
+            gap = int(position - self.position) % POSITION_WRAP
+            if seq <= self.last_packet[0] or gap >= POSITION_WRAP // 2:
+                raise Invalid("MCP Tap restarted or packets arrived out of order. Retry")
             if gap:
                 self.missing += gap
                 self.elapsed += gap
                 self.timing.issue("sequence_gap")
         frames = int(frames)
+        self.last_packet = values
         self.position = (int(position) + frames) % POSITION_WRAP
         self.elapsed += frames
         self.frames += frames
