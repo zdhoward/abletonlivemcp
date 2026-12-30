@@ -24,6 +24,11 @@ def test_matched_windows(tmp_path, monkeypatch):
     assert a["metrics"]["sample_peak_dbfs"] == pytest.approx(-12.041, abs=0.001)
     assert b["comparison"]["match_gain_db"] == pytest.approx(6.02, abs=0.01)
     assert abs(b["comparison"]["matched_band_delta_db"]["60-120"]) < 0.01
+    assert b["comparison"]["matched_envelope_mae_db"] < 0.01
+    assert b["comparison"]["dominant_peak_shift_semitones"] == 0
+    sf.write(path, np.tile(wave[::2], 2), RATE, subtype="FLOAT")
+    c = live_analyze_audio(1, str(path), 0, a["snapshot"])["data"]
+    assert c["comparison"]["dominant_peak_shift_semitones"] == pytest.approx(12, abs=0.1)
     assert list(tmp_path.iterdir()) == [path]
     with pytest.raises(Invalid, match="duration"):
         aa.analyze(0.5, path, 0, a["snapshot"])

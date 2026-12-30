@@ -120,7 +120,7 @@ def test_group_is_built_around_the_placeholder(song):
     originals = list(song.tracks)
     out = create()
     names = [t.name for t in song.tracks]
-    assert names == ["Kick", "Seed", "Empty", "Synths", "Lead", "Vox", "Empty", "Bass"]
+    assert names == ["Kick", "Seed", "Empty", "Synths", "Lead", "Vox", "Synths Placeholder", "Bass"]
     assert out["status"] == "complete" and out["problems"] == [] and out["dry_run"] is False
     assert out["group"]["track"] == 3 and out["placeholder"]["track"] == 6
     assert [(m["track"], m["name"], m["kind"]) for m in out["members"]] == [
@@ -140,8 +140,24 @@ def test_dry_run_matches_the_real_layout_and_writes_nothing(song):
     plan, out = preview["plan"], create()
     for key in ("group", "placeholder"):
         assert plan[key]["track"] == out[key]["track"]
+        assert plan[key]["name"] == out[key]["name"]
     assert [m["track"] for m in plan["members"]] == [m["track"] for m in out["members"]]
     assert plan["shifted"] == out["shifted"]
+
+
+def test_placeholder_name_never_collides(song):
+    song.tracks[0].name = "synths placeholder"
+    out = create(members=[GroupMember(kind="midi", name="Synths Placeholder 2")])
+    assert out["status"] == "complete"
+    assert out["placeholder"]["name"] == "Synths Placeholder 3"
+    names = [t.name.casefold() for t in song.tracks]
+    assert len(names) == len(set(names)) and song.tracks[2].name == "Empty"
+
+
+def test_placeholder_name_fits_the_name_limit(song):
+    out = create(name="S" * 256)
+    assert out["status"] == "complete" and len(out["placeholder"]["name"]) == 256
+    assert out["placeholder"]["name"].endswith(" Placeholder")
 
 
 def _set(index, **attributes):

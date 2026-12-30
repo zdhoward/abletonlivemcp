@@ -570,13 +570,15 @@ def get_clip(ctx, p):
     return clip_row(clip_address_nodes(ctx.song, addr)[-1][1])
 
 
-def fire_clip(_ctx, _p, t):
+def fire_clip(ctx, _p, t):
+    ctx.operations.check_transport()
     clip = t["clip"].obj
     clip.fire()
     return clip_row(clip)
 
 
-def stop_clip(_ctx, _p, t):
+def stop_clip(ctx, _p, t):
+    ctx.operations.check_transport()
     clip = t["clip"].obj
     clip.stop()
     return clip_row(clip)

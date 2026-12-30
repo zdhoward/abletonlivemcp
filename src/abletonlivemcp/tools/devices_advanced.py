@@ -76,11 +76,10 @@ def live_set_device_extras(
     if not at_device(path):
         raise Invalid("'path' must end at a device")
     previous = before = None
+    params: dict = {"device": device_ref(track, path)}
     if preset_index is not None:
         previous = _check_preset(track, path, preset_index)
         before = _exposed(track, path)
-    params: dict = {"device": device_ref(track, path)}
-    if preset_index is not None:
         params["preset_index"] = preset_index
     if compare is not None:
         params["compare"] = compare
@@ -92,8 +91,12 @@ def live_set_device_extras(
         time.sleep(SETTLE_SECONDS)
         observed = _call("device_extras", loc(track, path)).get("selected_preset_index")
         after = _exposed(track, path)
+        # Fence both reads with the original object reference, including its Set generation.
+        check = _call("ref_check", {"refs": [{"kind": "device", "ref": params["device"]}]})
+        if not check["results"][0]["valid"]:
+            observed = after = None
     except Exception:  # noqa: BLE001 - the preset was selected: keep its receipt
-        after = None
+        observed = after = None
     out["preset"] = {
         "previous_index": previous,
         "settled_index": observed,

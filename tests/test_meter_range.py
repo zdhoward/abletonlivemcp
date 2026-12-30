@@ -325,6 +325,204 @@ def test_a_long_range_outlives_the_short_task_cap_and_stays_bounded(rig):
     assert data["tracks"][-1]["peak"] == 0.9
 
 
+def late_stop(monkeypatch, ticks=1):
+    """A Live that plays on for ``ticks`` more ticks after stop_playing."""
+    left, advance = [], Song.advance
+
+    def stop(self):
+        if not left:
+            left.append(ticks)
+
+    def run_on(self, seconds):
+        advance(self, seconds)
+        if left:
+            left[0] -= 1
+            if left[0] <= 0:
+                left.clear()
+                self.is_playing = False
+
+    monkeypatch.setattr(Song, "stop_playing", stop)
+    monkeypatch.setattr(Song, "advance", run_on)
+
+
+@pytest.mark.parametrize("ticks", [1, 3])
+def test_a_late_stop_is_not_taken_for_a_user_move(rig, monkeypatch, ticks):
+    late_stop(monkeypatch, ticks)
+    rig.begin()
+    snap = rig.run()
+    assert snap["state"] == "ready", snap
+    assert snap["result"]["restored"]["playhead"]["state"] == "restored"
+    assert not rig.song.is_playing and rig.song.current_song_time == 8.0
+
+
+def test_a_playhead_that_moves_once_more_after_the_stop_reads_true_is_restored(rig, monkeypatch):
+    def stop(self):
+        self.is_playing, self.advance = False, last_tick
+
+    def last_tick(seconds):
+        rig.song.current_song_time += seconds * 2
+        del rig.song.advance
+
+    monkeypatch.setattr(Song, "stop_playing", stop)
+    rig.begin()
+    snap = rig.run()
+    assert snap["result"]["restored"]["playhead"]["state"] == "restored", snap
+    assert rig.song.current_song_time == 8.0
+
+
+def test_a_late_stop_that_wraps_at_the_restored_loop_is_restored(rig, monkeypatch):
+    late_stop(monkeypatch, 3)
+    rig.song.loop, rig.song.loop_start, rig.song.loop_length = True, 96.0, 8.4
+    rig.begin()
+    snap = rig.run()
+    assert snap["state"] == "ready" and rig.song.current_song_time == 8.0, snap
+
+
+@pytest.mark.parametrize("to", [50.0, 300.0])
+def test_a_user_seek_while_the_stop_is_pending_wins(rig, monkeypatch, to):
+    late_stop(monkeypatch, 3)
+    rig.begin()
+    rig.until(lambda _s: rig.song.current_song_time >= 104)
+    rig.song.current_song_time = to
+    snap = rig.run()
+    assert snap["result"]["restored"]["playhead"]["state"] == "left_to_user"
+    assert not rig.song.is_playing and abs(rig.song.current_song_time - to) < 1
+
+
+def stall(rig):
+    rig.now += 120
+    rig.d.operations.tick()
+    return rig.snap()
+
+
+def refuse_playhead(monkeypatch, song):
+    """Live refuses every playhead write from now on."""
+    at = [song.__dict__.pop("current_song_time")]
+
+    def write(self, value):
+        raise RuntimeError("D:/Music/someone/private.als")
+
+    monkeypatch.setattr(Song, "current_song_time", property(lambda s: at[0], write), raising=False)
+    monkeypatch.setattr(Song, "advance", lambda s, seconds: None)
+    return at
+
+
+def test_the_finalizer_reports_a_refused_playhead_and_holds_until_it_is_moved(rig, monkeypatch):
+    rig.begin()
+    rig.sampling()
+    at = refuse_playhead(monkeypatch, rig.song)
+    snap = stall(rig)
+    assert snap["reason"] == "cleanup_failed" and "private" not in json.dumps(snap), snap
+    result = snap["result"]["cleanup"]["result"]
+    assert result["restored"]["playhead"]["state"] == "not_restored"
+    assert result["cleanup_errors"] == [{"step": "playhead", "error": "RuntimeError"}]
+    assert rig.call()["code"] == rig.call()["code"] == "transport_busy"
+    at[0] = 60.0  # the user puts it somewhere
+    assert rig.call()["operation"]["state"] == "pending"
+
+
+def test_a_playhead_the_finalizer_cannot_see_back_is_not_called_restored(rig, monkeypatch):
+    rig.begin()
+    rig.sampling()
+    at = [rig.song.__dict__.pop("current_song_time")]
+    lagging = property(lambda s: at[0], lambda s, v: None)
+    monkeypatch.setattr(Song, "current_song_time", lagging, raising=False)
+    snap = stall(rig)
+    assert snap["reason"] == "cleanup_failed", snap
+    assert snap["result"]["cleanup"]["result"]["restored"]["playhead"]["state"] == "unobserved"
+    assert rig.call()["code"] == "transport_busy"
+    at[0] = 8.0  # it lands on a later tick
+    assert rig.call()["operation"]["state"] == "pending"
+
+
+def test_the_finalizer_keeps_a_user_stop_and_a_user_seek(rig):
+    rig.begin()
+    rig.sampling()
+    rig.song.is_playing, rig.song.current_song_time = False, 50.0
+    snap = stall(rig)
+    playhead = snap["result"]["cleanup"]["result"]["restored"]["playhead"]
+    assert playhead["state"] == "left_to_user" and rig.song.current_song_time == 50.0
+
+
+def test_a_transport_that_did_not_stop_stays_reserved_until_it_is_back(rig, monkeypatch):
+    monkeypatch.setattr(Song, "stop_playing", lambda s: None)
+    rig.begin()
+    assert rig.run()["reason"] == "cleanup_failed"
+    monkeypatch.undo()
+    write = {"generation": rig.gen}
+    assert rig.d("transport", {**write, "action": "play"})["code"] == "transport_busy"
+    assert rig.d("transport", {**write, "action": "stop"})["is_playing"] is False  # the way back
+    assert rig.d("transport", {**write, "action": "play"})["code"] == "transport_busy"
+    rig.song.current_song_time = 8.0
+    assert rig.d("transport", {**write, "action": "play"})["is_playing"] is True
+
+
+def test_a_loop_that_did_not_come_back_stays_reserved_until_it_is_on(rig, monkeypatch):
+    rig.song.loop, rig.song.loop_start, rig.song.loop_length = True, 96.0, 6.0
+    rig.begin()
+    rig.sampling()
+    rig.song.__dict__.pop("loop")
+    on = [False]
+    monkeypatch.setattr(Song, "loop", property(lambda s: on[0], lambda s, v: None), raising=False)
+    snap = rig.run()
+    assert snap["reason"] == "cleanup_failed", snap
+    assert snap["result"]["restored"]["loop"] == "not_restored"
+    write = {"generation": rig.gen}
+    assert rig.d("set_session", {**write, "tempo": 90.0})["code"] == "transport_busy"
+    assert "code" not in rig.d("set_session", {**write, "loop": {"on": True}})  # the way back
+    on[0] = True
+    assert rig.d("set_session", {**write, "tempo": 90.0})["mismatched"] == []
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        *[("transport", {"action": a}) for a in ("play", "stop", "continue", "stop_all_clips")],
+        ("transport", {"action": "jump_to", "beats": 4}),
+        ("play", {}),
+        ("stop", {}),
+        ("set_tempo", {"bpm": 90}),
+        ("set_session", {"tempo": 90.0}),
+        ("set_session", {"loop": {"on": True}}),
+        ("undo", {}),
+        ("launch", {"action": "fire"}),
+        ("launch", {"action": "stop"}),
+        ("fire_scene", {}),
+    ],
+)
+def test_conflicting_writes_are_refused_while_measuring(rig, monkeypatch, method, params):
+    fired = []
+    scene = SimpleNamespace(name="A", is_triggered=False, fire=lambda: fired.append(1))
+    slot = SimpleNamespace(name="S", has_clip=False, clip=None, fire=scene.fire, stop=scene.fire)
+    rig.song.scenes, rig.song.tracks[0].clip_slots = [scene], [slot]
+    rig.song.can_undo, rig.song.can_redo = True, False
+    rig.song.undo = lambda: fired.append(1)
+    rig.song.stop_all_clips = lambda: fired.append(1)
+    issue = rig.d.safety.issue
+    if method == "launch":
+        track = rig.song.tracks[0]
+        chain = (("track", track, {}), ("slot", slot, {"index": 0, "scene": scene}))
+        params = {**params, "targets": [{"kind": "slot", "ref": issue(*chain)}]}
+    elif method == "fire_scene":
+        params = {"scene": issue(("scene", scene, {}))}
+    rig.begin()
+    rig.sampling()
+    out = rig.d(method, {"generation": rig.gen, **params})
+    assert out["code"] == "transport_busy", out
+    assert not fired and rig.song.tempo == 120.0 and rig.song.loop is False
+    assert rig.run()["state"] == "ready"
+    assert rig.d(method, {"generation": rig.gen, **params}).get("code") != "transport_busy"
+
+
+def test_session_fields_that_leave_playback_alone_still_write_while_measuring(rig):
+    rig.song.metronome = False
+    rig.begin()
+    rig.sampling()
+    out = rig.d("set_session", {"generation": rig.gen, "metronome": True})
+    assert out["mismatched"] == [] and rig.song.metronome is True
+    assert rig.run()["state"] == "ready"
+
+
 def test_host_tool_sends_the_range_and_generation(monkeypatch):
     from abletonlivemcp.tools import session
 

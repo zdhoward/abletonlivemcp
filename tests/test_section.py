@@ -1,7 +1,12 @@
 """Exercise the Max observer with synthetic PCM. No DAW, recording or network required."""
 
 import json
+import queue
+import shutil
 import struct
+import subprocess
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -164,30 +169,186 @@ def test_join_playing_tap_and_reject_idle():
         section.streaming_window(sock, 0.5)
 
 
-@pytest.mark.parametrize("slow_bridge", [False, True])
-def test_section_drives_meter_and_observes_restoration(monkeypatch, slow_bridge):
-    now = [0.0]
-    monkeypatch.setattr(section, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    started = []
-    chunks = iter(audio(i, 0.8) for i in range(121))
+class FakeTap:
+    """Heartbeats until playback, then a bounded queue standing in for the socket buffer."""
 
-    def recv(_):
-        now[0] += 0.005
-        if not started or now[0] > 0.76:
+    def __init__(self, packets, size=0, delay=0.0):
+        self.packets, self.delay = packets, delay
+        self.queue = queue.Queue(size)
+        self.started = []
+
+    def settimeout(self, _):
+        pass
+
+    def recv(self, _):
+        if not self.started:
+            time.sleep(0.002)
             return packet("/almcp/idle", *ID)
-        return next(chunks, packet("/almcp/idle", *ID))
+        time.sleep(self.delay)
+        try:
+            return self.queue.get(timeout=0.05)
+        except queue.Empty:
+            raise TimeoutError from None
 
-    def bridge(method, args):
+    def bridge(self, method, args):
         if method == "meter_range":
-            started.append(args)
+            self.started.append(args)
             return {"operation": {"operation": "token"}}
         assert method == "operation" and args == {"operation": "token"}
-        return ready() if slow_bridge or now[0] > 0.77 else {"state": "pending"}
+        # A bridge call blocks its caller while the tap keeps sending.
+        for item in self.packets:
+            self.queue.put(item, timeout=2)
+        self.packets = []
+        return ready()
 
-    sock = SimpleNamespace(settimeout=lambda _: None, recv=recv)
-    data, rate, source = section.listen(sock, bridge, {"generation": 1, "tempo": 120}, 1, 2)
+    def listen(self, start=1, end=2):
+        return section.listen(self, self.bridge, {"generation": 1, "tempo": 120}, start, end)
+
+
+def test_section_drives_meter_and_observes_restoration():
+    tap = FakeTap([audio(i, 0.8) for i in range(141)])
+    data, rate, source = tap.listen()
     assert len(data) == rate // 2 and source["restored"]["transport"] == "restored"
-    assert started[0]["start"] == 0.8 and started[0]["end"] == 2.2
+    assert tap.started[0]["start"] == 0.8 and tap.started[0]["end"] == 2.2
+
+
+def test_socket_is_drained_while_the_bridge_blocks():
+    tap = FakeTap([audio(i, 0.8) for i in range(141)], size=16)
+    assert len(tap.listen()[0]) == RATE // 2
+
+
+def test_final_drain_lasts_as_long_as_packets_arrive(monkeypatch):
+    rate, spb = 192000, 96000
+    monkeypatch.setitem(globals(), "ID", (100, rate))
+    packets = [
+        packet("/almcp/audio", *ID, i, 0.8 + i * 256 / spb, spb, *[0.25] * 512) for i in range(525)
+    ]
+    data, measured, _ = FakeTap(packets, delay=0.003).listen()
+    assert measured == rate and data.shape == (rate // 2, 2) and (data == 0.25).all()
+
+
+def test_bridge_error_is_not_hidden_by_the_receiver():
+    tap = FakeTap([])
+
+    def bridge(method, args):
+        if method == "operation":
+            raise ConnectionError("bridge closed")
+        return tap.bridge(method, args)
+
+    with pytest.raises(ConnectionError, match="bridge closed"):
+        section.listen(tap, bridge, {"generation": 1, "tempo": 120}, 1, 2)
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        b"garbage",
+        packet("/almcp/error", 100),
+        audio(500),
+        packet("/almcp/idle", 1, RATE),
+        packet("/almcp/audio", 1, RATE, 0, 9.0, SPB + 10, 0, 0),
+    ],
+)
+def test_late_packets_cannot_invalidate_a_full_capture(late):
+    w = section.Window(ID, 1, 2, 120)
+    for seq in range(141):
+        w.receive(audio(seq, 0.8))
+    before = w.data.copy()
+    w.receive(late)
+    data, _, source = w.finish(ready())
+    assert (data == before).all() and source["instance"] == ID[0]
+
+
+def test_beat_zero_crops_real_audio_from_before_the_transport_start():
+    w = section.Window(ID, 0, 1, 120)
+    for seq in range(340):  # 1.2 s observed before beat 0
+        w.receive(audio(seq, -2.4))
+    data, _, source = w.finish(ready())
+    want = np.sin((np.arange(24000) + 57600) * 2 * np.pi * 100 / RATE) * 0.5
+    assert data[:, 0] == pytest.approx(want, abs=1e-5)
+    assert source["first_packet_beat"] == pytest.approx(-2.4)
+
+
+def test_missing_start_is_reported_and_never_filled():
+    w = section.Window(ID, 0, 1, 120)
+    with pytest.raises(Invalid, match=r"first 10\.0 ms.*missing.*Beat 0"):
+        w.receive(audio(0, 0.02))
+    assert w.count == 0
+    with pytest.raises(Invalid, match=r"missing.*earlier"):
+        section.Window(ID, 4, 5, 120).receive(audio(0, 4.02))
+
+
+HARNESS = """
+const fs = require("fs"), vm = require("vm");
+const {rate, ticks} = JSON.parse(fs.readFileSync(0, "utf8"));
+const frames = rate * 2, out = [];
+let now = 0, cursor = 0;
+function Buffer() {}
+Buffer.prototype.framecount = () => frames;
+Buffer.prototype.length = () => 2000;
+Buffer.prototype.peek = (ch, at, n) => {
+    // Each sample holds its absolute position in the recorded stream.
+    const v = [];
+    for (let i = 0; i < n; ++i) v.push(cursor - ((cursor - at - i) % frames + frames) % frames);
+    return n === 1 ? v[0] : v;
+};
+function FakeDate() {}
+FakeDate.prototype.getTime = () => now;
+const box = {Buffer, Date: FakeDate, Math, jsarguments: ["", "x"], outlet: (_, m) => out.push(m)};
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), box);
+for (const [ms, playing, beat] of ticks) {
+    now = ms + 1e6;
+    cursor = Math.round(ms * rate / 1000);
+    box.list(cursor % frames / frames, playing, beat, rate / 2, 26);
+}
+console.log(JSON.stringify(out.filter(m => m[0] !== "/almcp/idle")));
+"""
+
+
+def run_tap(rate, ticks):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js runs the Max script offline")
+    script = Path(section.__file__).with_name("tap.js")
+    done = subprocess.run(
+        [node, "-e", HARNESS, str(script)],
+        input=json.dumps({"rate": rate, "ticks": ticks}),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    messages = json.loads(done.stdout)
+    assert messages and [m[3] for m in messages] == list(range(len(messages)))
+    left = [v for m in messages for v in m[6::2]]
+    assert left == list(range(int(left[0]), int(left[0]) + len(left)))
+    return messages, left
+
+
+def test_tap_sends_recorded_audio_from_before_the_start():
+    idle = [[ms, 0, 0] for ms in range(0, 2100, 20)]  # crosses the ring's wrap
+    messages, left = run_tap(RATE, [*idle, [2100, 1, 0.01], [2120, 1, 0.05]])
+    assert left[0] == (2080 - 100) * 48
+    assert messages[0][4] == pytest.approx(0.01 - 0.24)
+
+
+def test_tap_sends_only_audio_it_observed():
+    messages, left = run_tap(RATE, [[500, 0, 0], [520, 1, 0.01]])
+    assert left[0] == 500 * 48 and messages[0][4] == pytest.approx(0.01 - 0.04)
+
+
+def test_tap_survives_a_stalled_start_at_192_khz_within_max_limits():
+    idle = [[ms, 0, 0] for ms in range(0, 200, 20)]
+    messages, left = run_tap(192000, [*idle, [1580, 1, 0.02]])
+    assert left[0] == 80 * 192 and left[-1] == 1580 * 192 - 1
+    # The receiver reads 4096 bytes. Max's udpsend allows 5096 per packet by default.
+    assert max(len(packet(m[0], *map(float, m[1:]))) for m in messages) <= 4096
+    # One catch-up must fit the send queue, which holds only 512 messages by default.
+    root = max_device.patcher()["patcher"]
+    boxes = {row["box"]["id"]: row["box"] for row in root["boxes"]}
+    assert len(messages) <= int(boxes["queue"]["text"].removeprefix("maxqueuesize "))
+    links = [row["patchline"] for row in root["lines"]]
+    assert {"source": ["queue", 0], "destination": ["udp", 0]} in links
 
 
 def test_control_permissions():

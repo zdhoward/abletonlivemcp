@@ -1,5 +1,5 @@
-"""Scoped rollback of tool-created MIDI arrangement clips: only the receipt's own, unmodified
-clips are deleted, after a human confirms them; never through Song.undo."""
+"""Scoped rollback of one call's MIDI arrangement clips: only the receipt's own, unmodified
+clips are deleted (created) or restored (edited), after a human confirms; never Song.undo."""
 
 import asyncio
 import sys
@@ -13,7 +13,7 @@ from mcp.server.mcpserver import MCPServer
 
 from abletonlivemcp import server
 from abletonlivemcp.chain import checked
-from abletonlivemcp.tools import arrangement
+from abletonlivemcp.tools import arrangement, notes
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "remote_script"))
 
@@ -274,3 +274,197 @@ def test_an_edit_while_the_form_is_open_refuses(live, monkeypatch):
     result, _asked = _host(live, monkeypatch, "accept", edit)
     assert result.is_error and "target_changed" in str(result.content)
     assert len(live.clips()) == 14
+
+
+# ---- edits of existing clips ---------------------------------------------------------------------
+
+RESTORE = "restore_edited_arrangement_clips"
+
+
+@pytest.fixture
+def edited(live):
+    """``live`` whose first original holds three notes with every extended field set."""
+    clip = live.originals[0]
+    clip.notes = [Note(i, 40 + i, float(i), 0.5, 90.0 + i) for i in (1, 2, 3)]
+    for n in clip.notes:
+        n.probability, n.velocity_deviation, n.release_velocity = 0.25, 7.0, 33.0
+    clip._next_id = 4
+    return live
+
+
+def _ref(live, track=0):
+    return refs(live.dispatch, {"kind": "arr_clip", "track": track, "arrangement": 0})[0]
+
+
+def _edit_notes(live, **ops):
+    target = {"kind": "arr_clip", "ref": _ref(live)["ref"]}
+    return live.dispatch("edit_notes", {"targets": [target], "reversible": True, **ops})
+
+
+def _edit_clips(live, *items, reversible=True):
+    targets = [{"ref": _ref(live, track)["ref"], **fields} for track, fields in items]
+    return live.dispatch("edit_arrangement_clips", {"targets": targets, "reversible": reversible})
+
+
+def _restore(live, receipt, **params):
+    params = {"receipt": receipt, "generation": live.safety.generation, **params}
+    return live.dispatch(RESTORE, params)
+
+
+def _sound(clip):
+    """Every exposed note field except the id."""
+    return sorted(tuple(v for k, v in vars(n).items() if k != "note_id") for n in clip.notes)
+
+
+ADD = [{"pitch": 72, "start_time": 0.0, "duration": 1.0}]
+NOTE_EDITS = {
+    "add": ({"add": ADD}, 0),
+    "modify": ({"modify": [{"note_id": 1, "pitch": 50, "velocity": 5.0, "mute": True}]}, 0),
+    "transpose": ({"transpose": {"semitones": 12}}, 0),
+    "remove": ({"remove_ids": [2]}, 1),
+    "everything": (
+        {
+            "remove_ids": [1],
+            "transpose": {"semitones": 1},
+            "duplicate_region": {"start": 2.0, "length": 1.0, "dest": 9.0},
+            "add": ADD,
+        },
+        1,
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", NOTE_EDITS)
+def test_a_note_edit_is_restored_exactly_and_nothing_else_moves(edited, monkeypatch, edit):
+    ops, recreated = NOTE_EDITS[edit]
+    clip, other = edited.originals
+
+    def add(self, specs):  # the shared fake drops the extended fields on add; Live keeps them
+        for s in specs:
+            self.notes.append(Note(self._next_id, 0, 0.0, 1.0))
+            vars(self.notes[-1]).update(vars(s))
+            self._next_id += 1
+        return tuple(range(self._next_id - len(specs), self._next_id))
+
+    monkeypatch.setattr(Clip, "add_new_notes", add)
+    before = _sound(clip)
+    out = _edit_notes(edited, **ops)
+    assert out["status"] == "complete" and _sound(clip) != before
+    assert out["rollback"]["clips"] == 1 and out["rollback"]["recreated_notes"] == recreated
+    other.name = "Human name"  # a later edit elsewhere survives
+    receipt = out["rollback"]["receipt"]
+    seen = edited.dispatch(PREVIEW, {"receipt": receipt})
+    assert seen["kind"] == "edited" and seen["revertible"]
+    done = _restore(edited, receipt)
+    assert done["status"] == "complete" and done["remaining"] == 0, done
+    assert _sound(clip) == before and other.name == "Human name"
+    assert edited.clips() == edited.originals
+    assert _restore(edited, receipt)["code"] == "unknown_receipt"  # single use
+
+
+def test_clip_field_edits_are_restored_once_per_clip(edited):
+    a, b = edited.originals
+    out = _edit_clips(
+        edited,
+        (0, {"name": "X", "color_index": 5, "signature": [3, 8]}),
+        (0, {"name": "Y"}),  # the same clip again: the first snapshot counts
+        (2, {"muted": True, "velocity_amount": 0.5}),
+    )
+    assert out["status"] == "complete" and out["rollback"]["clips"] == 2
+    assert (a.name, b.muted) == ("Y", True)
+    assert _restore(edited, out["rollback"]["receipt"])["status"] == "complete"
+    assert (a.name, a.color_index) == ("clip", 0)
+    assert (a.signature_numerator, a.signature_denominator) == (4, 4)
+    assert (b.muted, b.velocity_amount) == (False, 0.0)
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_an_edited_clip_changed_since_refuses_the_whole_restore(edited, change):
+    made = _edit_clips(edited, (0, {"color_index": 5}), (2, {"color_index": 6}))["rollback"]
+    clip, other = edited.originals
+    CHANGES[change](edited, clip)
+    out = _restore(edited, made["receipt"])
+    assert out["code"] == "target_changed" and "clip 0" in out["message"]
+    assert (clip.color_index, other.color_index) == (5, 6)
+
+
+def test_an_edit_receipt_ends_with_its_set_and_fits_only_its_own_revert(edited):
+    receipt = _edit_clips(edited, (0, {"name": "X"}))["rollback"]["receipt"]
+    assert edited.revert(receipt)["code"] == "wrong_receipt"  # never a deletion
+    created = edited.create(1)["rollback"]["receipt"]
+    assert _restore(edited, created)["code"] == "wrong_receipt"
+    assert _restore(edited, receipt, generation=None)["code"] == "stale_generation"
+    edited.safety.invalidate()
+    assert _restore(edited, receipt)["code"] == "stale_generation"
+    assert edited.originals[0].name == "X" and len(edited.clips()) == 3
+
+
+def test_edits_that_cannot_be_restored_refuse_before_writing(edited):
+    for fields in ({"loop": [0, 2]}, {"markers": [0, 2]}, {"looping": False}):
+        with pytest.raises(ValueError, match="cannot be reversible"):
+            _edit_clips(edited, (0, {"name": "X", **fields}))
+    edited.song.tracks[1].arrangement_clips.append(Clip(4.0, audio=True, start=0.0))
+    with pytest.raises(ValueError, match="only supported for MIDI"):
+        _edit_clips(edited, (0, {"name": "X"}), (1, {"name": "X"}))
+    session = edited.keys.clip_slots[0].clip = Clip(4.0)
+    (ref,) = refs(edited.dispatch, {"kind": "clip", "track": 0, "scene": 0})
+    target = {"kind": "clip", "ref": ref["ref"]}
+    with pytest.raises(ValueError, match="arrangement lane"):
+        edited.dispatch("edit_notes", {"targets": [target], "add": ADD, "reversible": True})
+    assert edited.originals[0].name == "clip" and not session.notes
+    assert "rollback" not in _edit_clips(edited, (0, {"loop": [0, 2]}), reversible=False)
+
+
+def test_a_failed_restore_keeps_a_receipt_that_can_be_tried_again(edited, monkeypatch):
+    clip, before = edited.originals[0], _sound(edited.originals[0])
+    receipt = _edit_notes(edited, transpose={"semitones": 1}, add=ADD)["rollback"]["receipt"]
+    native, calls = Clip.apply_note_modifications, []
+
+    def fails_once(self, raw):
+        calls.append(raw)
+        if len(calls) == 1:
+            raise RuntimeError("native")
+        native(self, raw)
+
+    monkeypatch.setattr(Clip, "apply_note_modifications", fails_once)
+    out = _restore(edited, receipt)
+    assert out["status"] == "partial" and out["remaining"] == 1
+    assert _restore(edited, receipt)["status"] == "complete" and _sound(clip) == before
+
+
+def test_the_tools_restore_edits_after_a_confirmation_each(edited, monkeypatch):
+    call = checked(edited.dispatch)
+    monkeypatch.setattr(server, "_writable", lambda *_args: None)
+    for module in (server, arrangement, notes):
+        monkeypatch.setattr(module, "_call", lambda m, p=None: call(m, p or {}))
+    surface, asked = MCPServer("restore-test"), []
+    server.install(surface, frozenset(server.TOOLSETS))
+    clip, before = edited.originals[0], _sound(edited.originals[0])
+
+    async def callback(_ctx, params):
+        asked.append(params.message)
+        return mcp_types.ElicitResult(action="accept", content={"confirm": True})
+
+    async def go():
+        address = {"track": 0, "arrangement": 0}
+        edits = (
+            ("live_edit_notes", {"clip": address, "transpose": {"semitones": 2}}),
+            ("live_edit_arrangement_clips", {"targets": [{"clip": address, "name": "X"}]}),
+        )
+        async with Client(surface, elicitation_callback=callback) as client:
+            receipts = []
+            for tool, args in edits:
+                made = await client.call_tool(tool, {**args, "reversible": True})
+                assert not made.is_error, made
+                receipts.append(made.structured_content["rollback"]["receipt"])
+            for receipt in reversed(receipts):  # newest first
+                args = {"receipt": receipt}
+                done = await client.call_tool("live_revert_arrangement_clips", args)
+                assert not done.is_error, done
+
+    asyncio.run(go())
+    assert len(asked) == 2 and "name='clip'" in asked[0] and "3 after the restore" in asked[1]
+    assert all(
+        "restores exactly" in message and "deletes exactly" not in message for message in asked
+    )
+    assert clip.name == "clip" and _sound(clip) == before

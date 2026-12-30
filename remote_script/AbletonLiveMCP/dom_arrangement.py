@@ -414,8 +414,11 @@ class _Kind:
 def edit_arrangement_clips(ctx, p, t):
     """Field edits on arrangement clips (markers/loop widen-then-narrow, name, colour, mute and
     the audio fields). move_to/split_at/take-lane edits are disabled on 12.2; delete goes
-    through live_delete."""
+    through live_delete. With ``reversible`` (MIDI, no loop/marker edits) the reply's
+    ``rollback`` holds a receipt that restores the clips."""
     items, resolved = p.get("targets"), t["targets"]
+    reversible = flag(p, "reversible", "params")
+    touched = []  # snapshots of the clips whose write began
 
     def validate(i, item):
         where = f"targets[{i}]"
@@ -431,14 +434,20 @@ def edit_arrangement_clips(ctx, p, t):
         writes = validate_fields(clip, item, where)
         if not writes:
             raise Invalid(f"{where}: nothing to set")
-        return clip, writes
+        before = arrangement_rollback.before_edit(resolved[i], where, item) if reversible else None
+        return clip, writes, before
 
     def write(e):
-        clip, writes = e
+        clip, writes, before = e
+        if before is not None:
+            touched.append(before)
         apply_fields(clip, writes)
         return clip_row(clip, detail=True)
 
-    return two_pass(items, validate, write)
+    out = two_pass(items, validate, write)
+    if reversible:
+        out["rollback"] = arrangement_rollback.record_edits(ctx, touched)
+    return out
 
 
 # ---- cue points ---------------------------------------------------------------------------------
@@ -889,6 +898,9 @@ METHODS = {
     "get_arrangement": (get_arrangement, READ, None),
     "create_arrangement_clips": (create_arrangement_clips, WRITE, (("targets", "ref", "track"),)),
     "edit_arrangement_clips": (edit_arrangement_clips, WRITE, (("targets", "ref", "arr_clip"),)),
+    "edit_arrangement_clips_reversible": (
+        edit_arrangement_clips, WRITE, (("targets", "ref", "arr_clip"),)
+    ),
     "set_cue_points": (set_cue_points, WRITE, (("cues", "cue", "cue"),)),
     "preview_created_arrangement_clips": (
         arrangement_rollback.preview_created_arrangement_clips,
@@ -898,6 +910,11 @@ METHODS = {
     # No reference targets: the gate then requires the current 'generation'.
     "delete_created_arrangement_clips": (
         arrangement_rollback.delete_created_arrangement_clips,
+        WRITE,
+        (),
+    ),
+    "restore_edited_arrangement_clips": (
+        arrangement_rollback.restore_edited_arrangement_clips,
         WRITE,
         (),
     ),

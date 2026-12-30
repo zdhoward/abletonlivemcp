@@ -54,6 +54,8 @@ step raised or its readback does not show the prior state) is never ``ready``: t
 ``unknown`` with reason ``cleanup_failed`` and the per-step report in ``result``. A task started
 with ``hold=fn`` keeps its exclusion (``blocking_task``) while it is unresolved and ``fn()`` (a
 fresh readback) still says the prior state is not back; a Set change or disconnect releases it.
+``check_transport`` refuses transport, session and launch writes while a task of
+``TRANSPORT_TASKS`` excludes them that way.
 
 ``tick`` is called from the entry point's ``update_display``; a soft monotonic budget of
 ``TICK_BUDGET`` s per call stops it between operations (a single native call cannot be preempted).
@@ -151,6 +153,7 @@ class Task:
 
 MAX_TASK_TIMEOUT = 10.0
 MAX_POLL_IDS = 16
+TRANSPORT_TASKS = ("meter_range", "cue_points")  # they own the playhead while they run
 
 
 class Operations:
@@ -275,6 +278,25 @@ class Operations:
                 return op.id
             op.hold = None  # a readback showed the prior state; released for good
         return None
+
+    def check_transport(self, recovery=False):
+        """Refuse a write that would fight a task over the transport. ``recovery``: the write
+        only puts back what a failed cleanup left, so it passes once the task has ended."""
+        for kind in TRANSPORT_TASKS:
+            active = self.blocking_task(kind)
+            if active is None:
+                continue
+            if self._ring[active].state == PENDING:
+                raise Refused(
+                    "transport_busy", f"operation {active} is using the transport; poll it"
+                )
+            if not recovery:
+                raise Refused(
+                    "transport_busy",
+                    f"operation {active} could not put the transport back; read what is not "
+                    "restored in its result, then fix that in Live (stop playback, turn the loop "
+                    "on, or move the playhead)",
+                )
 
     def _abort_task(self, task, reason, cleanup=True):
         """End a task as ``unknown`` and run (or skip) its finalizer, once."""

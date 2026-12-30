@@ -294,7 +294,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Set 1..32 parameters of one device, by name or index. value: a display target (\"-18 dB\",\n4, \"Vocal\", true) solved against Live's display, or {\"raw\": x}; or reset (default) or\nre_enable_automation. Results show actual vs requested and `exact`. Disabled or\nmacro-controlled parameters are refused.\nOn/off or rename: live_set_devices; rack macros: live_set_rack (racks toolset).",
+  "description": "Set 1..32 parameters of one device, by name or index. value: a display target (\"-18 dB\",\n4, \"Vocal\", true) solved against Live's display, or {\"raw\": x}; or reset (default) or\nre_enable_automation. Results show actual vs requested and `exact`. Disabled or\nmacro-controlled parameters are refused.\nTo undo exposed value edits pass rollback.receipt as restore instead of settings.\nRequires unchanged values and original refs. Automation and hidden state excluded.",
   "inputSchema": {
    "$defs": {
     "ParamWrite": {
@@ -372,6 +372,9 @@
      "minItems": 1,
      "type": "array"
     },
+    "restore": {
+     "type": "string"
+    },
     "settings": {
      "items": {
       "$ref": "#/$defs/ParamWrite"
@@ -394,8 +397,7 @@
    },
    "required": [
     "track",
-    "path",
-    "settings"
+    "path"
    ],
    "type": "object"
   },

@@ -11,7 +11,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from .. import engineering, server
+from .. import chain, engineering, server
 from ..chain import Refusal, read_target
 from ..models import ExpectName, Index, TrackSel, _Model
 from ..server import ToolFailure, _call, _read, _untrusted
@@ -105,10 +105,9 @@ class _Set:
     """Tracks, membership and routing findings from one fresh read."""
 
     def __init__(self):
-        reply = _call("get_tracks", {"include": ["groups", "routing", "diagnostics", "devices"]})
+        reply = chain.read_tracks(_call, (*chain.GROUP_READS, "devices"))
         self.generation = reply["generation"]
         self.rows = {r["track"]: r for r in reply["tracks"]}
-        self.truncated = reply["track_count"] > sum(isinstance(t, int) for t in self.rows)
 
     def row(self, track, expect_name=None) -> dict:
         row = self.rows.get(track)
@@ -351,7 +350,7 @@ def _insert(live: _Set, kind: str, track, expect_name, given: dict, append: bool
     try:
         plan = live_plan_chain(track, [stage], append=append)
     except ToolFailure as exc:
-        if not is_group:
+        if not is_group or "target_changed" in str(exc):
             raise
         raise ToolFailure(
             f"group insert on track {track} {row['name']!r} could not be planned: {exc}. Live "
@@ -361,6 +360,8 @@ def _insert(live: _Set, kind: str, track, expect_name, given: dict, append: bool
     target = plan["target"]
     if (target["generation"], target["name"]) != (live.generation, row["name"]):
         raise Refusal("target_changed", "the Set changed while planning; plan again")
+    if is_group and plan["signal_path"] != chain.signal_path(list(live.rows.values()), track):
+        raise Refusal("target_changed", "the group changed while planning; plan again")
     return {
         "status": "review" if warnings else "ready",
         "plan": plan,
@@ -407,8 +408,6 @@ def live_plan_mix(
     live = _Set()
     if kind == "bus":
         reply = _bus(live, track, expect_name, members, name)
-        if live.truncated:
-            reply["warnings"].append("the Set has more tracks than one read returns")
     else:
         reply = _insert(live, kind, track, expect_name, given, append)
     return _untrusted({"task": kind, "generation": live.generation, **reply})

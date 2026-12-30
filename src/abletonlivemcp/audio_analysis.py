@@ -88,7 +88,15 @@ def metrics(data, rate):
     hop = rate // 20
     blocks = x[: len(x) // hop * hop].reshape(-1, hop, x.shape[1])
     envelope = np.mean(blocks**2, axis=(1, 2))
+    # Interpolate the strongest spectral peak. A harmonic can dominate the fundamental.
+    i = int(np.argmax(spectrum[1:])) + 1
+    peak_hz = None
+    if i < len(f) - 1 and spectrum[i] > 0:
+        a, b, c = np.log(np.maximum(spectrum[i - 1 : i + 2], 1e-30))
+        offset = 0.5 * (a - c) / (a - 2 * b + c) if b > max(a, c) else 0
+        peak_hz = round(float(f[i] + offset * f[1]), 3)
     return {
+        "dominant_peak_hz": peak_hz,
         "lufs": round(float(loudness), 3)
         if loudness is not None and math.isfinite(loudness)
         else None,
@@ -104,6 +112,25 @@ def metrics(data, rate):
             f"{a}-{b}": db(spectrum[(f >= a) & (f < b)].sum())
             for a, b in zip(BANDS, BANDS[1:], strict=False)
         },
+    }
+
+
+def _phrase_delta(base, result, gain):
+    """Compare measurements of the same phrase without inferring instrument identity."""
+    old, new = base["dominant_peak_hz"], result["dominant_peak_hz"]
+
+    def level(value, adjustment=0):
+        return -100 if value is None else max(-100, value + adjustment)
+
+    shifts = [
+        abs(level(b, gain) - level(a))
+        for a, b in zip(base["rms_50ms_dbfs"], result["rms_50ms_dbfs"], strict=False)
+    ]
+    return {
+        "dominant_peak_shift_semitones": round(12 * math.log2(new / old), 2)
+        if old and new
+        else None,
+        "matched_envelope_mae_db": round(sum(shifts) / len(shifts), 3) if shifts else None,
     }
 
 
@@ -179,6 +206,7 @@ def analyze(seconds, path, start, reference, *, acquire=None, section=None):
                 raise Invalid("Cannot loudness-match silence or gated audio")
             gain = round(base["lufs"] - result["lufs"], 3)
             reply["comparison"] = {
+                **_phrase_delta(base, result, gain),
                 "reference": reference,
                 "match_gain_db": gain,
                 "matched_band_delta_db": {

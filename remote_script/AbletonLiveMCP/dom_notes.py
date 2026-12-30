@@ -15,6 +15,7 @@ from .dom_common import (
     _number,
     _same,
     clip_address_nodes,
+    flag,
     require,
     run_writes,
 )
@@ -430,7 +431,10 @@ def bound_receipt_ids(rows, budget=RECEIPT_IDS):
 def edit_notes(ctx, p, t):
     """All edits on one clip in one undo step, in a fixed order: remove_ids, remove_range,
     modify/transpose/quantize (one apply), duplicate_region, add. Receipt per op, with at most
-    ``RECEIPT_IDS`` note ids in all (see ``bound_receipt_ids``)."""
+    ``RECEIPT_IDS`` note ids in all (see ``bound_receipt_ids``). With ``reversible`` (an
+    arrangement clip) the reply's ``rollback`` holds a receipt that restores the clip."""
+    from . import arrangement_rollback  # it imports this module
+
     resolved = t["targets"]
     if len(resolved) != 1:
         raise Invalid("'targets' must name exactly one clip")
@@ -439,6 +443,8 @@ def edit_notes(ctx, p, t):
     require(ctx, "notes.extended")
     clip = checked_midi(resolved[0].obj, ("get_notes_extended", "apply_note_modifications"))
     ops = plan_edits(clip, p)
+    reversible = flag(p, "reversible", "params")
+    before = arrangement_rollback.before_edit(resolved[0], "targets[0]") if reversible else None
     receipt = run_writes(ops, lambda op: op[1]())
     for item, (label, _fn) in zip(receipt["items"], ops, strict=True):
         item["op"] = label
@@ -447,10 +453,13 @@ def edit_notes(ctx, p, t):
         receipt["note_count"] = len(wide(clip))
     except Exception:  # noqa: BLE001 - the receipt stands without the count
         receipt["note_count"] = None
+    if reversible:
+        receipt["rollback"] = arrangement_rollback.record_edits(ctx, [before])
     return receipt
 
 
 METHODS = {
     "get_notes": (get_notes, READ, None),
     "edit_notes": (edit_notes, WRITE, (("targets", "ref", ANY_KIND),)),
+    "edit_notes_reversible": (edit_notes, WRITE, (("targets", "ref", ANY_KIND),)),
 }

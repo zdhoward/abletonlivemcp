@@ -433,6 +433,43 @@ def test_sample_parameter_reads_displays_without_writing(env):
         d("sample_parameter", {"track": 0, "device": 0, "parameter": 9, "values": [0.5]})
 
 
+def test_parameter_fingerprint_preserves_existing_references(env):
+    song, _, dispatch = env
+    params = song.tracks[0].devices[0].parameters
+    params.extend(Param(str(i), 0, 0, 1) for i in range(safety_module.MAX_REFS))
+    target = {"track": 0, "device": 0}
+    ref = dispatch("device_parameters", {**target, "limit": 1})[0]["ref"]
+    rows = dispatch("device_parameters", {**target, "omit_refs": True})
+    assert all("ref" not in row for row in rows)
+    check = dispatch("ref_check", {"refs": [{"kind": "param", "ref": ref}]})
+    assert check["results"][0]["valid"]
+
+
+def test_restore_parameter_receipt_guards_original_device_and_value(env, monkeypatch):
+    from abletonlivemcp import server
+    from abletonlivemcp.models_devices import ParamWrite
+    from abletonlivemcp.tools.devices import live_set_device_parameters as edit
+
+    song, _, dispatch = env
+    monkeypatch.setattr(server._bridge, "call", dispatch)
+    monkeypatch.setattr(server, "_writable", lambda *_: None)
+    q = song.tracks[0].devices[0].parameters[0]
+    settings = [ParamWrite(parameter="Gain", value={"raw": 0.75})]
+    receipt = edit(0, [0], settings)["rollback"]["receipt"]
+    assert q.value == 0.75
+    assert edit(0, [0], restore=receipt)["status"] == "complete"
+    assert q.value == 0.5
+    receipt = edit(0, [0], settings)["rollback"]["receipt"]
+    q.value = 0.3
+    with pytest.raises((ValueError, server.ToolFailure), match="changed"):
+        edit(0, [0], restore=receipt)
+    assert q.value == 0.3
+    song.tracks[0].devices[0] = Dev()
+    with pytest.raises(server.ToolFailure):
+        edit(0, [0], restore=receipt)
+    assert song.tracks[0].devices[0].parameters[0].value == 0.5
+
+
 def test_batch_sample_and_write_validate_everything_before_writing(env):
     song, _app, d = env
     loc = {"track": 0, "device": 0}

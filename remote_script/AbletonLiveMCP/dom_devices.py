@@ -6,7 +6,7 @@ Location: ``track`` is a TrackSel (index, ``"return:N"`` or ``"master"``) and ``
 ``{track, device}`` shape still works (``path = [device]``).
 """
 
-from .core import Invalid
+from .core import Invalid, Refused
 from .dom_common import (
     BATCH_LIMIT,
     READ,
@@ -184,7 +184,6 @@ def _batch(p, key):
 def _param_row(ctx, nodes, i, q, count):
     row = {
         "index": i,
-        "ref": ctx.safety.issue(*nodes, ("param", q, {"index": i, "count": count, "name": q.name})),
         "name": q.name,
         "value": q.value,
         "min": q.min,
@@ -193,6 +192,9 @@ def _param_row(ctx, nodes, i, q, count):
         "is_enabled": getattr(q, "is_enabled", True),
         "display": q.str_for_value(q.value),
     }
+    if nodes is not None:
+        snap = {"index": i, "count": count, "name": q.name}
+        row["ref"] = ctx.safety.issue(*nodes, ("param", q, snap))
     default = _get(q, "default_value")
     if isinstance(default, (int, float)) and not isinstance(default, bool):
         row["default"] = default
@@ -222,6 +224,9 @@ def device_parameters(ctx, p):
     if p.get("limit") is not None and limit > PARAM_PAGE:
         raise Invalid(f"'limit' must be at most {PARAM_PAGE}")
     end = min(count, offset + limit)
+    # A read-only fingerprint of a large plugin must not evict its own device reference.
+    if p.get("omit_refs") is True:
+        nodes = None
     rows = [_param_row(ctx, nodes, i, params[i], count) for i in range(offset, end)]
     if p.get("with_device") is not True:
         return rows
@@ -267,11 +272,33 @@ def set_device_parameters(ctx, p, t):
             q.re_enable_automation()
             results.append({"name": q.name, "value": q.value, "display": q.str_for_value(q.value)})
         else:
-            results.append(_write(q, v))
+            previous = q.value
+            state = _get(q, "automation_state", 0)
+            row = _write(q, v)
+            if state == 0:
+                row["previous"] = previous
+            results.append(row)
     out = {"results": results}
     if unverified:
         out["unverified"] = sorted(set(unverified))
     return out
+
+
+def restore_device_parameters(_ctx, p, t):
+    """Resolve the original references and check every post-write value in one Live tick."""
+    plan = []
+    for target, item in zip(t["writes"], _batch(p, "writes"), strict=True):
+        q = target.obj
+        if q.value != item.get("expected") or _get(q, "automation_state", 0) != 0:
+            raise Refused("parameter_changed", "parameter changed or automated since the edit")
+        plan.append((q, _checked_write(q, item.get("value"))))
+    for q, value in plan:
+        _write(q, value)
+    results = [{"name": q.name, "value": q.value, "exact": q.value == v} for q, v in plan]
+    return {
+        "results": results,
+        "status": "complete" if all(r["exact"] for r in results) else "partial",
+    }
 
 
 def sample_parameter(ctx, p):
@@ -476,6 +503,11 @@ METHODS = {
     "sample_parameters": (sample_parameters, READ, None),
     "set_device_parameter": (set_device_parameter, WRITE, (("parameter", "param"),)),
     "set_device_parameters": (set_device_parameters, WRITE, (("writes", "parameter", "param"),)),
+    "restore_device_parameters": (
+        restore_device_parameters,
+        WRITE,
+        (("writes", "parameter", "param"),),
+    ),
     "set_devices": (set_devices, WRITE, (("targets", "ref", "device"),)),
     "move_device": (move_device, WRITE, (("targets", "ref", ANY_KIND),)),
     "delete_devices": (delete_devices, WRITE, (("targets", "ref", "device"),)),

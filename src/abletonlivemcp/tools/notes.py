@@ -84,11 +84,13 @@ def live_edit_notes(
     transpose: Transpose | None = None,
     quantize: Quantize | None = None,
     duplicate_region: Region | None = None,
+    reversible: bool = False,
 ) -> dict:
     """Edit one MIDI clip's notes in one call: removes, then modify/transpose/quantize (by
     note_id from live_get_notes), then duplicate_region, then add. Validated first; receipt
     with exact counts and note_ids (at most 4000 ids in all, new notes first; past that
-    note_ids_truncated is true and live_get_notes lists them)."""
+    note_ids_truncated is true and live_get_notes lists them). reversible=True (arrangement
+    clips) returns rollback.receipt for live_revert_arrangement_clips."""
     ref = issue_refs([{**clip_selector(clip), "expect_name": expect_name}])[0]
     params = {"targets": [{"kind": ref["kind"], "ref": ref["ref"], "expect_name": expect_name}]}
     parts = {
@@ -101,7 +103,10 @@ def live_edit_notes(
         "duplicate_region": duplicate_region,
     }
     params.update({k: _plain(v) for k, v in parts.items() if v is not None})
-    return _call("edit_notes", params)
+    if reversible:
+        params["reversible"] = True
+    # A bridge predating rollback would silently ignore a new flag on the old method.
+    return _call("edit_notes_reversible" if reversible else "edit_notes", params)
 
 
 def _plain(value):

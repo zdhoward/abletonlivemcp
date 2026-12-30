@@ -37,6 +37,9 @@ def file_roots(variable="ABLETONLIVEMCP_FILE_ROOTS") -> list[Path]:
 
 def confined(path: str, suffixes=(".mid", ".midi"), variable="ABLETONLIVEMCP_FILE_ROOTS") -> Path:
     """Resolve a file inside an explicit root for this capability."""
+    # A suffix on an NTFS alternate stream does not describe the underlying file.
+    if ":" in path[2:]:
+        raise Invalid("'file' must not contain ':' after the drive letter")
     p = Path(path)
     if not p.is_absolute():
         raise Invalid("'file' must be an absolute path")

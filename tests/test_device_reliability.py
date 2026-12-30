@@ -96,6 +96,149 @@ def test_chain_load_on_target_is_still_ready(env):
     assert rec["state"] == "ready" and rec["result"]["device_index"] == 1
 
 
+# ---- group loads -----------------------------------------------------------------------------
+
+
+def _group(song, at=0):
+    song.tracks[at].is_foldable, song.tracks[at].devices = True, []
+    return song.tracks[at]
+
+
+def _group_load(d, at=0, **extra):
+    return fakes._load(d, "track", at, "audio_effects", "Reverb", **extra)
+
+
+@pytest.mark.parametrize(
+    ("pick", "where"),
+    [
+        (lambda s: s.tracks[1], ("track", 1, [])),
+        (lambda s: s.return_tracks[0], ("return_track", "return:0", [])),
+        (lambda s: s.master_track, ("master", "master", [])),
+        (lambda s: fakes.with_rack(s)[1], ("chain", "return:0", [0, 0])),
+    ],
+)
+def test_group_load_landing_elsewhere_is_reported_and_quarantined(env, pick, where):
+    song, app, d = env
+    group, wrong = _group(song), pick(song)
+    app.browser.hook = lambda item: wrong.devices.append(D(item.name))
+    op = _group_load(d)
+    d.operations.tick()
+    rec = _record(d, op)
+    assert rec["state"] == "unknown" and rec["reason"] == "landed_outside_target"
+    assert rec["result"]["expected"] == {
+        "container": "track", "track": 0, "path": [], "device_index": 0,
+    }  # fmt: skip
+    (seen,) = rec["result"]["observed"]
+    assert (seen["container"], seen["track"], seen["path"]) == where
+    assert seen["class_name"] == "Reverb" and group.devices == []
+    json.dumps(rec)
+    song.tracks.append(fakes.T("Other"))
+    _group(song, 2)
+    assert fakes.refused(_group_load(d, 2), "unsupported") and app.browser.calls == 1
+
+
+def test_group_load_landing_on_a_track_live_created_is_reported(env):
+    song, app, d = env
+    _group(song)
+    app.browser.hook = lambda item: song.tracks.append(fakes.T("New", devices=[D(item.name)]))
+    op = _group_load(d)
+    d.operations.tick()
+    rec = _record(d, op)
+    assert rec["reason"] == "landed_outside_target"
+    assert rec["result"]["observed"][0]["track"] == 2
+
+
+def test_removing_a_device_from_another_track_does_not_fail_a_group_load(env):
+    song, app, d = env
+    group = _group(song)
+    song.tracks[1].devices.append(D("EQ Eight"))
+
+    def hook(item):
+        song.tracks[1].devices.pop()
+        group.devices.append(D(item.name))
+
+    app.browser.hook = hook
+    op = _group_load(d)
+    d.operations.tick(), d.operations.tick()
+    assert _record(d, op)["state"] == "ready"
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_unknown_group_load_closes_group_loads_everywhere(env, read_first):
+    song, app, d = env
+    group = _group(song)
+    song.tracks.append(fakes.T("Other"))
+    _group(song, 2)
+    app.browser.hook = lambda item: group.devices.extend([D("A"), D("B")])  # ambiguous
+    op = _group_load(d)
+    d.operations.tick()
+    if read_first:
+        assert _record(d, op)["state"] == "unknown"
+        caps = d("device_capabilities", {"names": ["load.group"]})
+        assert caps["load.group"]["state"] == "quarantined"
+    assert fakes.refused(_group_load(d, 2), "unsupported") and app.browser.calls == 1
+
+
+@pytest.mark.parametrize("ignored", ["always", "after_select_device"])
+def test_load_is_refused_when_the_track_selection_is_not_observed(env, ignored):
+    song, app, d = env
+    group = _group(song)
+    group.devices = [D("EQ Eight")]
+    other = song.tracks[1]
+
+    class Stuck(fakes.SongView):
+        current = other
+
+        @property
+        def selected_track(self):
+            return self.current
+
+        @selected_track.setter
+        def selected_track(self, track):
+            if ignored != "always":
+                self.current = track
+
+        def select_device(self, dev):
+            group.view.selected_device = dev
+            self.current = other
+
+    song.view = Stuck()
+    out = _group_load(d, append=True)
+    assert fakes.refused(out, "append_unverified") and app.browser.calls == 0
+
+
+def test_native_error_after_a_wrong_track_landing_is_not_called_unapplied(env):
+    song, app, d = env
+    _group(song)
+
+    def hook(item):
+        song.tracks[1].devices.append(D(item.name))
+        raise RuntimeError("late")
+
+    app.browser.hook = hook
+    op = _group_load(d)
+    assert op["state"] == "pending"
+    d.operations.tick()
+    assert _record(d, op)["reason"] == "landed_outside_target"
+
+
+def test_refused_group_load_does_not_blame_later_changes(env):
+    song, app, d = env
+    group = _group(song)
+
+    def hook(_item):
+        raise RuntimeError("no")
+
+    app.browser.hook = hook
+    assert fakes.refused(_group_load(d), "load_failed")
+    song.tracks[1].devices.append(D("EQ Eight"))  # the person's own edit
+    d.operations.tick()
+    app.browser.hook = lambda item: group.devices.append(D(item.name))
+    op = _group_load(d)
+    d.operations.tick(), d.operations.tick()
+    assert _record(d, op)["state"] == "ready"
+
+
 # ---- plugin visibility -----------------------------------------------------------------------
 
 
@@ -113,6 +256,7 @@ def _plugin(rows, **extras):
         "device_parameters": lambda _p: {"device": head, "parameters": rows},
         "device_extras": {"name": "Serum", "class_name": "PluginDevice", **extras},
         "ref_issue": {"refs": [{"ref": "R", "name": "Serum"}]},
+        "ref_check": {"results": [{"valid": True}]},
     }
     return replies
 
@@ -173,6 +317,16 @@ def test_preset_selection_is_refused_before_writing_when_unavailable(host):
     with pytest.raises(Exception, match="preset_index"):
         extras_tools.live_set_device_extras(0, [0], preset_index=1)
     assert "set_device_extras" not in [m for m, _ in bridge.calls]
+
+
+def test_preset_readback_rejects_replaced_device(host):
+    replies = _plugin(_rows(**ON), presets=["Init"], selected_preset_index=0)
+    replies["set_device_extras"] = {"selected_preset_index": 0}
+    replies["ref_check"] = {"results": [{"valid": False}]}
+    host(replies)
+    preset = extras_tools.live_set_device_extras(0, [0], preset_index=0)["preset"]
+    assert not preset["index_verified"] and preset["settled_index"] is None
+    assert preset["exposed_settings_changed"] is None
 
 
 def test_preset_selection_reports_readback_and_never_claims_hidden_state(host):

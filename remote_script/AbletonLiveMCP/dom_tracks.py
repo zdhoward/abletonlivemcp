@@ -499,7 +499,8 @@ def create_tracks(ctx, p, _t):
 #
 # Live has no API to group tracks. Duplicating a group that holds one empty track gives a new
 # group, and a track created at that empty track's index joins the group. The empty track stays
-# last as the placeholder. Nothing is moved, deleted or undone.
+# last as the placeholder, renamed so no two tracks share its name. Nothing is moved, deleted or
+# undone.
 
 GROUP_MEMBER_LIMIT = 16  # with the duplicate, about 4 s of the bridge's 10 s request budget
 
@@ -509,6 +510,18 @@ def _group_name(value, label):
     if not name or name != name.strip():
         raise Invalid(f"{label}: 'name' must not be empty or start or end with a space")
     return name
+
+
+def _placeholder_name(group, taken):
+    """A name for the copied empty track that no track has or is about to get. ``taken`` holds
+    casefolded names."""
+    n = 1
+    while True:
+        suffix = " Placeholder" if n == 1 else f" Placeholder {n}"
+        name = group[: 256 - len(suffix)] + suffix
+        if name.casefold() not in taken:
+            return name
+        n += 1
 
 
 def _seed_refusal(what, problem):
@@ -576,7 +589,8 @@ def _seed_placeholder(song, seed):
 
 
 def _group_plan(song, p, seed):
-    """Every check, before any write -> ``(placeholder, name, [(kind, name)])``."""
+    """Every check, before any write -> ``(placeholder, name, [(kind, name)],
+    placeholder name)``."""
     expected = p.get("expect_name")
     if not isinstance(expected, str):
         raise Invalid("'expect_name' (the seed's exact name) is required")
@@ -604,7 +618,7 @@ def _group_plan(song, p, seed):
                 f"{wanted!r} is already a track name or is given twice (case is ignored)",
             )
         taken.add(wanted.casefold())
-    return _seed_placeholder(song, seed), name, members
+    return _seed_placeholder(song, seed), name, members, _placeholder_name(name, taken)
 
 
 def _track_brief(song, track):
@@ -631,7 +645,7 @@ def preview_group(ctx, p):
     song = ctx.song
     seed = ctx.safety.resolve("track", p.get("seed"), song).obj
     require(ctx, "track.group_from_seed", ((song, "duplicate_track"),))
-    placeholder, name, members = _group_plan(song, p, seed)
+    placeholder, name, members, spare = _group_plan(song, p, seed)
     at = position_of(song.tracks, placeholder) + 1
     last = at + 1 + len(members)
     return {
@@ -649,7 +663,7 @@ def preview_group(ctx, p):
                 {"track": at + 1 + n, "name": member, "kind": kind}
                 for n, (kind, member) in enumerate(members)
             ],
-            "placeholder": {"track": last, "kind": _kind(song, placeholder)},
+            "placeholder": {"track": last, "name": spare, "kind": _kind(song, placeholder)},
             "shifted": {"from": at, "by": len(members) + 2},
         },
         "unverified": ["track.group_from_seed"],
@@ -689,6 +703,8 @@ def _group_report(ctx, before, made, seed, wanted):
         created.append(row)
     if group is not None and group.name != made["name"]:
         problems.append("the new group does not have the requested name")
+    if placeholder is not None and placeholder.name != made["placeholder_name"]:
+        problems.append("the placeholder does not have its unique name")
     for member, (kind, name) in zip(members, wanted):  # noqa: B905 - a partial run made fewer
         if member.name != name or _kind(song, member) != kind:
             problems.append(f"member {name!r} does not have the requested name and kind")
@@ -713,10 +729,11 @@ def _group_report(ctx, before, made, seed, wanted):
 def create_group(ctx, p, t):
     song, seed = ctx.song, t["seed"].obj
     require(ctx, "track.group_from_seed", ((song, "duplicate_track"),))
-    source, name, wanted = _group_plan(song, p, seed)
+    source, name, wanted, spare = _group_plan(song, p, seed)
     seed_row = _seed_row(song, seed, source)
     before = list(song.tracks)
     made = {"group": None, "placeholder": None, "members": [], "name": name}
+    made["placeholder_name"] = spare
 
     def duplicate():
         song.duplicate_track(position_of(song.tracks, seed))
@@ -736,6 +753,7 @@ def create_group(ctx, p, t):
             if problem:
                 raise Invalid(f"{what} {problem}")
         group.name = name
+        child.name = spare
         return {"step": "group", **_track_brief(song, group)}
 
     def create(kind, member_name):

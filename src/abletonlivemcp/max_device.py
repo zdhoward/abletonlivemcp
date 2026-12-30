@@ -56,11 +56,14 @@ def patcher():
     box("send", "js MCP-Tap.js ---tap", 110, 311, 175)
     box("udp", f"udpsend 127.0.0.1 {PORT}", 110, 374, 210)
     box("reset", "reset", 455, 99, 56, "message")
+    # One catch-up after a stall at 192 kHz exceeds udpsend's default of 512 messages.
+    box("queue", "maxqueuesize 4096", 455, 311, 130, "message")
     for i in (0, 1):
         connect("in", i, "out", i)
         connect("in", i, "write", i)
-    for key in ("reset", "write", "timer"):
+    for key in ("queue", "reset", "write", "timer"):
         connect("switch", 0, key, 0)
+    connect("queue", 0, "udp", 0)
     connect("reset", 0, "send", 0)
     connect("timer", 0, "tick", 0)
     connect("tick", 1, "clock", 0)

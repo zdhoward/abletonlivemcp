@@ -15,8 +15,11 @@ about ten times a second: a short transient between ticks can be missed.
 
 Endings: ``complete`` (task ``ready``); ``not_applied`` with ``rejected`` (task ``failed``: no
 measurement, nothing of ours left changed); ``cleanup_failed`` (task ``unknown``: ``restored``
-says what is not back). What the user does wins: a transport they stopped stays stopped where
-they left it, a playhead they moved stays there, and a recording they started is never stopped.
+says what is not back, or what the finalizer could not see back). What the user does wins: a
+transport they stopped stays stopped where they left it, a playhead they moved stays there, and a
+recording they started is never stopped. Live may play on for a tick after our stop: that is not
+a user's move. After a failed cleanup the transport stays reserved (``_Run.unresolved``) until a
+readback shows the state back or taken over by the user.
 """
 
 import math
@@ -39,6 +42,7 @@ SEEK_WAIT = 2.0
 START_WAIT = 3.0  # Link start/stop sync may hold playback for a moment
 RESTORE_WAIT = 3.0
 JUMP_SLACK = 0.5  # seconds of playback a beat may be ahead of the elapsed time
+STOP_SLACK = 2 * TICK_SECONDS  # playback after our stop, beyond the elapsed time
 MAX_GAP = 1.0  # seconds of playback without a sample
 TASK_LIMIT = 60.0
 UNITS = "live_meter_normalized_0_to_1"
@@ -122,6 +126,9 @@ class _Run:
         self.unloop = self.loop_was and start < loop_end <= end + 1.0
         self.loop_set = self.moved = self.started = False
         self.keep_playhead = self.keep_transport = False
+        self.stopped = self.refused = False  # our stop was seen; Live refused the playhead
+        self.parked = None  # where a failed return left the stopped playhead
+        self.errors, self.restore_positions = [], ()
         self.samples, self.last = [], None
         self.play_limit = seconds * 1.25 + START_WAIT
         self.out = None
@@ -265,18 +272,23 @@ class _Run:
 
     def close(self, out):
         self.out = {"requested": {"start": self.start, "end": self.end}, **out}
-        self.stopped = False
+        song = self.ctx.song
+        at = float(song.current_song_time)
+        if self.phase == "sample" and self.follows(at) is not None:
+            self.keep_playhead = True  # a jump in the same tick as another rejection
         self.errors = self.release()
-        self.restore_positions = (float(self.ctx.song.current_song_time),)
+        # A seek that never played may still be on its way to ``start``.
+        self.restore_positions = (at,) if self.started else (at, self.start)
+        self.last = (self.ctx.operations.now(), at, float(song.tempo))
         self.enter("restore", RESTORE_WAIT)
         return None  # observed from the next tick on
 
     def release(self):
         """Stop playback this call started and turn the loop back on; the failed steps."""
         song, errors = self.ctx.song, []
-        if _recording(song):
-            self.keep_transport = self.keep_playhead = True
         try:
+            if _recording(song):
+                self.keep_transport = self.keep_playhead = True
             if self.started and not self.keep_transport and song.is_playing:
                 song.stop_playing()
         except Exception as exc:  # noqa: BLE001 - the loop is still restored
@@ -288,24 +300,44 @@ class _Run:
             errors.append({"step": "loop", "error": type(exc).__name__})
         return errors
 
+    def coasted(self, at):
+        """``at`` is where playback runs on to until Live carries out our stop (``STOP_SLACK``
+        beyond the elapsed time), also when it wraps at the end of the loop."""
+        song, (then, beat, was) = self.ctx.song, self.last
+        seconds = self.ctx.operations.now() - then + STOP_SLACK
+        reach = beat + seconds * max(float(song.tempo), was) / 60.0
+        places = [at, at + float(song.loop_length)] if song.loop else [at]
+        return any(beat - EPS <= place <= reach for place in places)
+
+    def watch(self):
+        """Read the transport after our stop and leave to the user what they changed since the
+        last look; returns ``(playing, at)``."""
+        song = self.ctx.song
+        playing, at = bool(song.is_playing), float(song.current_song_time)
+        if playing and (self.stopped or not self.started):  # someone else's start
+            self.keep_transport = self.keep_playhead = True
+        stopping = self.started and not self.stopped  # up to the first look that sees the stop
+        self.stopped = self.stopped or not playing
+        if self.moved and not self.keep_playhead:
+            if stopping and self.coasted(at):
+                self.restore_positions = (at,)
+                self.last = (self.ctx.operations.now(), at, float(song.tempo))
+            elif all(abs(at - pos) > EPS for pos in self.restore_positions):
+                self.keep_playhead = True
+        return playing, at
+
     def settle(self):
         """One tick of the return: wait for the stop, then send the playhead back in steps."""
         song = self.ctx.song
         try:
-            playing = bool(song.is_playing)
-            if playing and self.stopped:  # started again by someone else after our stop
-                self.keep_transport = self.keep_playhead = True
-            self.stopped = self.stopped or not playing
+            playing, at = self.watch()
             waiting = self.started and not self.keep_transport and playing
             if not waiting and self.moved and not self.keep_playhead:
-                at = float(song.current_song_time)
-                if all(abs(at - pos) > EPS for pos in self.restore_positions):
-                    self.keep_playhead = True
-                elif abs(at - self.previous) > EPS:
+                if abs(at - self.previous) > EPS:
                     waiting = True
                     if not self.late():
                         self.restore_positions = (at, min(self.previous, song.song_length))
-                        _send_playhead(song, self.previous)
+                        self.refused = _send_playhead(song, self.previous) is not None
             if waiting and not self.late():
                 return None
             return self.report()
@@ -318,36 +350,82 @@ class _Run:
 
     def report(self, observed=True):
         song = self.ctx.song
-        at = float(song.current_song_time)
+        at, playing = float(song.current_song_time), bool(song.is_playing)
+        self.stopped = self.stopped or not playing
         playhead = {"at": at, "was": self.previous}
         if self.keep_playhead:
             playhead["state"] = "left_to_user"
         elif abs(at - self.previous) <= EPS or not self.moved:
             playhead["state"] = "restored"
         else:
-            playhead["state"] = "not_restored" if observed else "unobserved"
+            playhead["state"] = "not_restored" if observed or self.refused else "unobserved"
+            if self.refused:
+                self.errors.append({"step": "playhead", "error": "RuntimeError"})
+            if observed and not playing:
+                self.parked = at
         if self.keep_transport:
             transport = "left_to_user"
         else:
-            transport = "not_restored" if self.started and song.is_playing else "restored"
+            transport = "not_restored" if self.started and playing else "restored"
         loop = "unchanged"
         if self.loop_set:
             loop = "restored" if song.loop else "not_restored"
         out = {**self.out, "restored": {"transport": transport, "playhead": playhead, "loop": loop}}
-        if "not_restored" in (transport, playhead["state"], loop):
+        if {"not_restored", "unobserved"} & {transport, playhead["state"], loop}:
             out["status"] = "cleanup_failed"
         if self.errors:
             out["cleanup_errors"] = self.errors
         return out
 
     def finalize(self):
-        """Stalled ticks past the task deadline, or a disconnect: everything back in one go."""
+        """Stalled ticks past the task deadline, or a disconnect: everything back in one go. Only
+        a readback that shows it back counts as restored."""
         if self.out is None:
             self.out = {"requested": {"start": self.start, "end": self.end}}
-        self.errors = self.release()
+        noticed = []
+        try:
+            self.notice()
+        except Exception as exc:  # noqa: BLE001 - the cleanup still runs
+            noticed = [{"step": "readback", "error": type(exc).__name__}]
+        self.errors = noticed + self.release()
         if self.moved and not self.keep_playhead:
-            _send_playhead(self.ctx.song, self.previous)
+            try:
+                self.refused = _send_playhead(self.ctx.song, self.previous) is not None
+            except Exception as exc:  # noqa: BLE001 - reported with the readback
+                self.errors.append({"step": "playhead", "error": type(exc).__name__})
         return self.report(observed=False)
+
+    def notice(self):
+        """What the user did since the last tick, before the finalizer writes anything."""
+        song = self.ctx.song
+        if self.phase == "restore":
+            self.watch()
+        elif self.phase == "seek" and song.is_playing:
+            self.keep_transport = self.keep_playhead = True
+        elif self.phase == "sample":
+            at = float(song.current_song_time)
+            self.keep_playhead = not song.is_playing or self.follows(at) is not None
+
+    def unresolved(self):
+        """The task's ``hold``, a readback only: True while something this call changed is not
+        back. A playhead the user moved since, or a playback they started, is theirs."""
+        song = self.ctx.song
+        playing = bool(song.is_playing)
+        if playing and self.started and not self.stopped and not self.keep_transport:
+            return True
+        self.stopped = self.stopped or not playing
+        if self.loop_set:
+            if not song.loop:
+                return True
+            self.loop_set = False  # seen back on: a later change is the user's
+        if not self.moved or self.keep_playhead or playing:
+            return False
+        at = float(song.current_song_time)
+        if abs(at - self.previous) <= EPS:
+            return False
+        if self.parked is None:  # the first look at the stopped playhead
+            self.parked = at
+        return abs(at - self.parked) <= EPS
 
 
 def meter_range(ctx, p, _t):
@@ -388,6 +466,7 @@ def meter_range(ctx, p, _t):
         run.step,
         timeout=SEEK_WAIT + START_WAIT + run.play_limit + RESTORE_WAIT + 2.0,
         finalize=run.finalize,
+        hold=run.unresolved,
         limit=TASK_LIMIT,
     )
     return {

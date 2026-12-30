@@ -40,6 +40,9 @@ def test_local_permissions_and_file_roots_fail_closed(monkeypatch, tmp_path, cap
         files.confined(str(tmp_path / "export.mid"))
     monkeypatch.setenv("ABLETONLIVEMCP_FILE_ROOTS", str(tmp_path))
     assert files.confined(str(tmp_path / "export.mid")) == tmp_path / "export.mid"
+    for suffix in (".mid", ".wav", ".vital"):
+        with pytest.raises(ValueError, match="drive letter"):
+            files.confined(str(tmp_path / ("export:other" + suffix)), (suffix,))
     with pytest.raises(ValueError, match="outside"):
         files.confined(str(tmp_path.parent / "outside.mid"))
 

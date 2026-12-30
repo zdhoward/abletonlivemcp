@@ -30,6 +30,7 @@ Host audio analysis requires the monitoring toolset and explicit audio roots, a 
 input or an enabled Max tap. Read-only mode allows measurements of existing playback.
 `live_analyze_section` starts playback, so requires transport permission. While Stream is on,
 the tap sends stereo samples during playback over unauthenticated UDP on 127.0.0.1:17943.
+The first packets can include up to 100 ms of buffered sound from before playback.
 Other local programs can receive or spoof this traffic. Turn Stream off after use.
 
 MIDI file roots grant no audio or preset access. Vital reads and copies are confined to

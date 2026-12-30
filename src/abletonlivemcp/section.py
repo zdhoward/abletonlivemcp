@@ -4,11 +4,15 @@ import math
 import os
 import socket
 import struct
+import threading
 import time
 
 from .audio_analysis import check_rate
 from .errors import Invalid
 from .max_device import PORT
+
+MAX_PREROLL = 2.0  # seconds, the length of the tap's ring buffer
+QUIET = 0.3  # seconds without new audio before a capture counts as over
 
 
 def decode(packet):
@@ -52,11 +56,13 @@ class Window:
     def receive(self, packet):
         import numpy as np
 
+        if self.count == len(self.data):
+            return  # nothing sent after the section can change it
         identity, chunk = decode(packet)
         if identity != self.identity:
             raise Invalid("Multiple taps or rate changed. Enable exactly one MCP Tap")
         if chunk is None:
-            if self.sequence and self.count < len(self.data):
+            if self.sequence:
                 raise Invalid("Tap stopped before the section ended")
             return
         seq, beat, spb, *audio = chunk
@@ -66,8 +72,13 @@ class Window:
         if self.first is None:
             self.first = beat
             self.offset = round((self.start - beat) * self.spb)
-            if self.offset < 0 or self.offset > self.rate * 0.5:
-                raise Invalid("Tap did not cover the section start. Allow a short preroll")
+            if self.offset < 0:
+                raise Invalid(self.late_start())
+            if self.offset > self.rate * MAX_PREROLL:
+                raise Invalid(
+                    f"Tap audio began at beat {beat:g}, too far before beat {self.start:g}. "
+                    "Check that playback starts at the section and retry"
+                )
             self.frames = 0
         drift = abs((beat - self.first) * self.spb - self.frames) / self.rate
         if drift > 0.035:
@@ -79,6 +90,20 @@ class Window:
         n = min(len(samples), len(self.data) - self.count)
         self.data[self.count : self.count + n] = samples[:n]
         self.count += n
+
+    def late_start(self):
+        """Missing audio is reported, never padded with silence."""
+        advice = (
+            "Beat 0 has no earlier bars to play in from, so the tap must already be listening: "
+            "keep Stream on for a second with playback stopped, then retry. If it repeats, "
+            "rebuild MCP Tap in an empty folder and reload it"
+            if self.start == 0
+            else "Retry, or choose an earlier start"
+        )
+        return (
+            f"The first {-1000 * self.offset / self.rate:.1f} ms of the section are missing "
+            f"from the tap. {advice}"
+        )
 
     def finish(self, operation):
         result = operation.get("result") or {}
@@ -106,6 +131,48 @@ class Window:
         )
 
 
+class Receiver(threading.Thread):
+    """Feed a window from the socket while the caller waits on the much slower bridge."""
+
+    def __init__(self, sock, window):
+        super().__init__(name="mcp-tap", daemon=True)
+        self.sock, self.window = sock, window
+        self.failure = None
+        self.halt = threading.Event()
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *_):
+        self.halt.set()
+        self.join()
+
+    def run(self):
+        while not self.halt.is_set():
+            try:
+                self.window.receive(self.sock.recv(4096))
+            except TimeoutError:
+                continue
+            except Invalid as exc:
+                self.failure = exc
+                return
+            except Exception as exc:  # noqa: BLE001 - reported by the calling thread
+                self.failure = Invalid(f"MCP Tap receiver failed ({type(exc).__name__}: {exc})")
+                return
+
+    def settle(self):
+        """Wait for queued audio for as long as it keeps arriving. Each packet advances the
+        window, so this ends."""
+        seen, quiet = self.window.sequence, time.monotonic() + QUIET
+        while self.is_alive() and self.window.count < len(self.window.data):
+            if self.window.sequence != seen:
+                seen, quiet = self.window.sequence, time.monotonic() + QUIET
+            elif time.monotonic() >= quiet:
+                return
+            time.sleep(0.005)
+
+
 def listen(sock, call, session, start, end):
     deadline = time.monotonic() + 1.5
     sock.settimeout(0.05)
@@ -129,51 +196,29 @@ def listen(sock, call, session, start, end):
     window = Window(identity, start, end, bpm)
     # Use guard time for Max scheduler jitter, then crop using actual host PPQ.
     margin = bpm / 600
-    receipt = call(
-        "meter_range",
-        {
-            "generation": session["generation"],
-            "tracks": [],
-            "start": max(0, start - margin),
-            "end": end + margin,
-            "min_samples": 3,
-        },
-    )
-    token = receipt["operation"]["operation"]
-    deadline = time.monotonic() + 55
-    next_poll = 0
-    failure = None
-    while time.monotonic() < deadline:
-        try:
-            packet = sock.recv(4096)
-            if not failure:
-                window.receive(packet)
-        except TimeoutError:
-            pass
-        except Invalid as exc:
-            # Continue polling so Live's transport cleanup finishes even on a bad capture.
-            failure = exc
-        if time.monotonic() >= next_poll:
-            op = call("operation", {"operation": token})
-            if op["state"] != "pending":
-                if failure:
-                    raise Invalid(f"{failure} (operation {token})") from failure
-                if op["state"] == "ready":
-                    # The bridge can take longer than the entire performance. Drain queued
-                    # packets, allowing a short delivery delay after the final status.
-                    until = time.monotonic() + 1.0
-                    idle = time.monotonic() + 0.3
-                    while window.count < len(window.data) and time.monotonic() < min(until, idle):
-                        try:
-                            last = window.sequence
-                            window.receive(sock.recv(4096))
-                            if window.sequence != last:
-                                idle = time.monotonic() + 0.3
-                        except TimeoutError:
-                            continue
-                return window.finish(op)
-            next_poll = time.monotonic() + 0.15
-    raise Invalid(f"Range still unresolved. Check operation {token} before retrying")
+    with Receiver(sock, window) as receiver:
+        receipt = call(
+            "meter_range",
+            {
+                "generation": session["generation"],
+                "tracks": [],
+                "start": max(0, start - margin),
+                "end": end + margin,
+                "min_samples": 3,
+            },
+        )
+        token = receipt["operation"]["operation"]
+        deadline = time.monotonic() + 55
+        # Poll to the end even after a bad capture, so Live's transport cleanup finishes.
+        while (op := call("operation", {"operation": token}))["state"] == "pending":
+            if time.monotonic() >= deadline:
+                raise Invalid(f"Range still unresolved. Check operation {token} before retrying")
+            time.sleep(0.15)
+        if op["state"] == "ready":
+            receiver.settle()
+    if receiver.failure:
+        raise Invalid(f"{receiver.failure} (operation {token})") from receiver.failure
+    return window.finish(op)
 
 
 def require_tap():

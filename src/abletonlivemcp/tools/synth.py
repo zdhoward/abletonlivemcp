@@ -29,9 +29,6 @@ Value = StrictBool | Annotated[float, Field(strict=True, allow_inf_nan=False)] |
 
 
 def _preset_path(file: str) -> Path:
-    # A colon past the drive names an NTFS stream inside another file, not a file of its own.
-    if ":" in file[2:]:
-        raise Invalid("'file' must not contain ':' after the drive letter")
     return confined(file, (".vital",), "ABLETONLIVEMCP_VITAL_ROOTS")
 
 

@@ -239,7 +239,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips\nrefuse on Live 12.2; delete with live_delete.",
+  "description": "Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips\nrefuse on Live 12.2; delete with live_delete. reversible=True (MIDI clips; no looping, loop\nor markers) returns rollback.receipt for live_revert_arrangement_clips.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {
@@ -407,6 +407,10 @@
     }
    },
    "properties": {
+    "reversible": {
+     "default": false,
+     "type": "boolean"
+    },
     "targets": {
      "items": {
       "$ref": "#/$defs/ArrangementEdit"
@@ -641,7 +645,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Delete exactly the clips one live_create_arrangement_clips(reversible=True) call made\n(its rollback.receipt). A human first sees every clip and confirms. If any of them was\nedited, moved, replaced or deleted since, or another Set is open, nothing is deleted. Other\nclips are never touched. Needs the local delete permission; receipts end with the Live\nsession.",
+  "description": "Revert one call made with reversible=True, by its rollback.receipt: delete the clips\nlive_create_arrangement_clips made, or restore the MIDI clips live_edit_arrangement_clips or\nlive_edit_notes changed (removed notes return with new note_ids, without MPE expression). A\nhuman first sees every clip and confirms. If any of them was edited, moved, replaced or\ndeleted since, or another Set is open, nothing is written. Other clips are never touched.\nNeeds the local delete permission; receipts end with the Live session.",
   "inputSchema": {
    "properties": {
     "receipt": {

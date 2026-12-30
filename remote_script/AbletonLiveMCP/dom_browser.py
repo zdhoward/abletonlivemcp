@@ -8,8 +8,9 @@ Two load routes:
   a rack chain or a drum pad. Each target kind has its own capability gate. Placement is observed
   by a bounded identity diff on the target container in an ``operations.start_task`` step: one
   new device, appended, stable across two ticks. Anything else is ``unknown``, quarantines that
-  target (and, for chain/pad loads, the capability), and is never retried. A chain/pad load seen
-  elsewhere on the owner track reports the expected and observed locations in its record.
+  target (and, for chain/pad/group loads, the capability), and is never retried. A chain/pad load
+  seen elsewhere on the owner track, or a group load seen anywhere else in the Set, reports the
+  expected and observed locations in its record.
 """
 
 from itertools import islice
@@ -42,6 +43,8 @@ EXTRA_ROOTS = ("max_for_live", "clips", "user_folders")  # T-016: listed/searche
 ALL_ROOTS = BROWSER_ROOTS + EXTRA_ROOTS
 LOAD_TASK_TIMEOUT = 10.0  # the contract's task cap; a slower load reads as unknown (quarantined)
 LOAD_HISTORY = 16
+# an unknown outcome on one of these closes the capability, not only that target
+QUARANTINED_CAPS = ("load.group", "load.chain", "load.drum_pad")
 
 # root -> item category; a category loads only onto the target kinds in TARGET_CATEGORIES
 CATEGORIES = {
@@ -246,6 +249,7 @@ def browser_search(ctx, p):
 
 def operation(ctx, p):
     """One record by ``operation`` id, or up to 16 by ``operations`` (a list) in one read."""
+    _quarantine_unknown(ctx)
     if p.get("operations") is not None:
         return ctx.operations.get_many(p.get("operations"))
     return ctx.operations.get(p.get("operation"))
@@ -279,6 +283,17 @@ def _load_target(ctx, track, p):
         raise Refused("prefix_mismatch", "track is not exactly the ready prefix of 'after'")
 
 
+def _select_track(view, track):
+    """Select ``track``; raises unless Live shows it selected (a load goes to the selection)."""
+    view.selected_track = track
+    _check_selected(view, track)
+
+
+def _check_selected(view, track):
+    if not _same(view.selected_track, track):
+        raise RuntimeError("selected_track not observed")
+
+
 def _select_last_device(ctx, track):
     """Make the track's last device Live's insertion point; refuse unless observed."""
     last = track.devices[-1]
@@ -304,10 +319,18 @@ def load_item(ctx, p, t):
     item = _walk_path_unique(_root(ctx.app, p), p.get("path"))
     if not getattr(item, "is_loadable", False) or getattr(item, "is_device", False) is not True:
         raise Refused("unsupported_item", f"{item.name!r} is not a loadable device")
-    ctx.song.view.selected_track = track
     append = p.get("after") is not None
-    if append:
-        _select_last_device(ctx, track)
+    try:
+        _select_track(ctx.song.view, track)
+        if append:
+            _select_last_device(ctx, track)
+            _check_selected(ctx.song.view, track)
+    except Refused:
+        raise
+    except Exception as exc:  # noqa: BLE001 - selection is view state; nothing loaded yet
+        log_failure("load target selection", exc)
+        why = public_error(exc, "select_failed")
+        raise Refused("append_unverified", f"cannot select the load target ({why})") from exc
     op = ctx.operations.begin(track, item.name, p["root"], append=append)
     try:
         ctx.app.browser.load_item(item)
@@ -346,11 +369,23 @@ def _loads(ctx):
     return ops._device_loads, ops._device_failed
 
 
+def _quarantine_unknown(ctx):
+    """Close the capability of every group/chain/pad load whose outcome is unknown."""
+    loads, failed = _loads(ctx)
+    for op_id, _watched, cap in loads:
+        rec = ctx.operations.prior(op_id)
+        if rec is None or op_id in failed or rec.generation != ctx.safety.generation:
+            continue
+        if rec.state == "unknown" and cap in QUARANTINED_CAPS:
+            quarantine(ctx, cap, f"load {op_id} had an unknown outcome")
+
+
 def _task_guard(ctx, container):
     """One load at a time across both routes; a load_device with an unknown outcome
-    quarantines its container (and, for chain/pad targets, the whole capability)."""
+    quarantines its container (and, for group/chain/pad targets, the whole capability)."""
+    _quarantine_unknown(ctx)
     loads, failed = _loads(ctx)
-    for op_id, watched, cap in list(loads):
+    for op_id, watched, _cap in list(loads):
         rec = ctx.operations.prior(op_id)
         if rec is None or op_id in failed:
             continue
@@ -358,11 +393,8 @@ def _task_guard(ctx, container):
             continue
         if rec.state == "pending":
             raise Refused("load_pending", f"load {op_id} is still pending; read it, do not retry")
-        if rec.state == "unknown":
-            if cap in ("load.chain", "load.drum_pad"):
-                quarantine(ctx, cap, f"load {op_id} had an unknown outcome")
-            if _same(watched, container):
-                raise Refused("quarantined", f"load {op_id} on this target has an unknown outcome")
+        if rec.state == "unknown" and _same(watched, container):
+            raise Refused("quarantined", f"load {op_id} on this target has an unknown outcome")
 
 
 def _classify(ref):
@@ -395,7 +427,7 @@ def _select(ctx, owner, rack, tkind, ref, last):
     """Make Live's insertion point the target; refuse (before loading) unless observed."""
     view = ctx.song.view
     try:
-        view.selected_track = owner
+        _select_track(view, owner)
         if tkind == "chain":
             rack.view.selected_chain = ref.obj
             if not _same(rack.view.selected_chain, ref.obj):
@@ -408,6 +440,7 @@ def _select(ctx, owner, rack, tkind, ref, last):
             view.select_device(last)
             if not _same(owner.view.selected_device, last):
                 raise RuntimeError("last device selection not observed")
+        _check_selected(view, owner)  # selecting a chain or device may move the track selection
     except Exception as exc:  # noqa: BLE001 - selection is view state; nothing loaded yet
         log_failure("load target selection", exc)
         why = public_error(exc, "select_failed")
@@ -451,22 +484,27 @@ def load_device(ctx, p, t):
     before = _validate_device_load(ctx, p, tkind, container)
     ctx.operations.check_can_load(container)  # legacy route: pending anywhere / unknown here
     _task_guard(ctx, container)
+    require(ctx, cap)  # the guard may just have closed it for an unknown load elsewhere
     item = _walk_path_unique(_root(ctx.app, p), p.get("path"))
     if not getattr(item, "is_loadable", False):
         raise Refused("unsupported_item", f"{item.name!r} is not loadable")
     _select(ctx, owner, rack, tkind, ref, before[-1] if before else None)
-    inside = tkind in ("chain", "drum_pad")
-    placement = Placement(ctx.song, ref, len(before)) if inside else None
+    placement = None
+    if cap in QUARANTINED_CAPS:
+        placement = Placement(ctx.song, ref, len(before), whole_set=tkind == "group")
+    loads, failed = _loads(ctx)
     seen = {}
 
     def step():
+        if seen["operation"] in failed:  # Live refused it: a later change is not this load's
+            return {"status": "not_applied"}
         cur = tuple(container.devices)
         n = len(before)
         if len(cur) < n or not same_items(cur[:n], before):
             raise RuntimeError("layout_changed")
         outside = placement.outside_change() if placement else None
         if outside is not None:
-            quarantine(ctx, cap, "a chain/pad load changed another container of its track")
+            quarantine(ctx, cap, f"a {tkind} load changed a container outside its target")
             return outside
         extra = cur[n:]
         if not extra:
@@ -488,14 +526,15 @@ def load_device(ctx, p, t):
         }
 
     snap = ctx.operations.start_task("load", step, LOAD_TASK_TIMEOUT)
-    loads, failed = _loads(ctx)
+    seen["operation"] = snap["operation"]
     loads.append((snap["operation"], container, cap))
     del loads[:-LOAD_HISTORY]
     failed.intersection_update(e[0] for e in loads)
     try:
         ctx.app.browser.load_item(item)
     except Exception as exc:  # noqa: BLE001 - outcome is established by observation
-        if same_items(tuple(container.devices), before):
+        unchanged = same_items(tuple(container.devices), before)
+        if unchanged and (placement is None or placement.outside_change() is None):
             failed.add(snap["operation"])
             log_failure("load_item", exc)
             why = public_error(exc, "load_failed")

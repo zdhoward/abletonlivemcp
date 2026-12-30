@@ -36,7 +36,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
@@ -363,6 +363,7 @@ class Plan:
 
     lines: list[str]
     data: dict
+    action: Literal["deletes", "restores"] = "deletes"
 
 
 # tool name -> plan(arguments) for the deleting paths; filled by the tool modules.
@@ -502,7 +503,7 @@ def confirmation_message(
     if name in DELETING:
         lines.append(f"This call deletes: {DELETING[name][1]}.")
     if plan is not None:
-        lines.append("Read from Live just now, this call deletes exactly:")
+        lines.append(f"Read from Live just now, this call {plan.action} exactly:")
         lines += [f"- {line}" for line in plan.lines] or ["- nothing"]
         lines.append("If any of these changes before the write, nothing is applied.")
     if approval is not None:

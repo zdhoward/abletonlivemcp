@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+from collections import OrderedDict
 from typing import Annotated
 
 from pydantic import Field, StringConstraints
@@ -153,6 +155,7 @@ def _param_page(track, path, offset: int, limit: int) -> tuple[dict | None, list
     """One page of parameter rows (refs dropped, display tidied) and the device header (None
     from a Remote Script that predates ``with_device``)."""
     where = {**loc(track, path), "offset": offset, "limit": limit, "with_device": True}
+    where["omit_refs"] = True
     reply = _call("device_parameters", where)
     device, rows = (
         (None, reply) if isinstance(reply, list) else (reply["device"], reply["parameters"])
@@ -176,16 +179,30 @@ def _special_rows(rows: list[dict], kinds: list[str]) -> list[dict]:
     ]  # fmt: skip
 
 
+_restores: OrderedDict[str, tuple[dict, list[dict]]] = OrderedDict()
+
+
 @_overwrite
 def live_set_device_parameters(
-    track: TrackSel, path: DevicePath, settings: list[ParamWrite]
+    track: TrackSel,
+    path: DevicePath,
+    settings: list[ParamWrite] | None = None,
+    restore: str | None = None,
 ) -> dict:
     """Set 1..32 parameters of one device, by name or index. value: a display target ("-18 dB",
     4, "Vocal", true) solved against Live's display, or {"raw": x}; or reset (default) or
     re_enable_automation. Results show actual vs requested and `exact`. Disabled or
     macro-controlled parameters are refused.
-    On/off or rename: live_set_devices; rack macros: live_set_rack (racks toolset)."""
-    if not 1 <= len(settings) <= 32:
+    To undo exposed value edits pass rollback.receipt as restore instead of settings.
+    Requires unchanged values and original refs. Automation and hidden state excluded."""
+    if restore is not None:
+        entry = _restores.get(restore)
+        if settings is not None or not entry or entry[0] != loc(track, path):
+            raise Invalid("use a current restore receipt alone on its original device")
+        reply = _call("restore_device_parameters", {"writes": entry[1]})
+        _restores.pop(restore, None)
+        return reply
+    if not settings or not 1 <= len(settings) <= 32:
         raise Invalid("'settings' must hold 1..32 items")
     where = loc(track, path)
     if not at_device(path):
@@ -211,19 +228,41 @@ def live_set_device_parameters(
         special.append({"parameter": q["ref"], kind: True})
         kinds.append(kind)
     results, unverified = [], []
+    undo: dict[str, dict] = {}
+
+    def record(method, args):
+        reply = _call(method, args)
+        if method == "set_device_parameters":
+            for item, row in zip(args["writes"], reply["results"], strict=True):
+                key = item["parameter"]
+                if "previous" in row:
+                    undo.setdefault(key, {"parameter": key, "value": row["previous"]})
+                    undo[key]["expected"] = row["value"]
+        return reply
+
+    def receipt():
+        if not undo or "re_enable_automation" in kinds:
+            return {}
+        token = uuid.uuid4().hex
+        _restores[token] = (where, list(reversed(undo.values())))
+        if len(_restores) > 64:
+            _restores.popitem(last=False)
+        return {"rollback": {"receipt": token, "parameters": len(undo)}}
+
     if special:  # first: a refusal here is still "not applied"
-        reply = _call("set_device_parameters", {"writes": special})
+        reply = record("set_device_parameters", {"writes": special})
         results += _special_rows(reply["results"], kinds)
         unverified += reply.get("unverified", [])
     problems: list[str] = []
     try:
         if items:
-            done, problems = chain.set_parameters(_call, where, items)
+            done, problems = chain.set_parameters(record, where, items)
             results += done
     except chain.WriteInterrupted as exc:
         if not results and not exc.results:
             raise exc.cause from exc
         return {
+            **receipt(),
             "status": "partial",
             "results": results + exc.results,
             "problems": exc.problems + [_explain(exc.cause)],
@@ -231,6 +270,7 @@ def live_set_device_parameters(
         }
     ok = not problems and all(r["exact"] for r in results)
     return {
+        **receipt(),
         "status": "complete" if ok else "partial",
         "results": results,
         "problems": problems,

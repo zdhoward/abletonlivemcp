@@ -61,13 +61,15 @@ clips, active sends, automation, mute, solo and arm. Read the current index with
 
 Review inherited mixer values and insertion indices. Set `dry_run` to false to duplicate the
 seed and insert the new tracks ahead of its copied placeholder. The original seed and the
-empty placeholder remain. On a partial result, inspect `created` and `problems` before any
+empty placeholder remain. The copy gets a unique name such as `Drums Placeholder`.
+On a partial result, inspect `created` and `problems` before any
 further edits. Never retry a partial creation blindly. This relies on unverified Live behavior.
 
 With `workflows` enabled, use `live_plan_mix(task="drum bus", members=[4,5])` to check an
 existing group. For a group at index 3, try `live_plan_mix(task="glue compression", track=3,
 expect_name="Drums", settings={"threshold_db":-12,"ratio":2})`. Review warnings, then pass
-the returned plan ID to `live_build_chain`. Group device placement needs verification in Live.
+the returned plan ID to `live_build_chain`. Replan after membership or routing changes.
+Group plans also accept audio effect racks. Group placement needs verification in Live.
 Other tasks include low cut and high cut with `frequency_hz`, and gain trim with `gain_db`.
 Use `append=true` only when the new processor belongs after existing devices.
 
@@ -89,8 +91,10 @@ Install the audio extra, enable `monitoring`, set `ABLETONLIVEMCP_MAX_TAP=1` in 
 environment and restart the MCP client. Build the device once in a User Library folder with
 `python -m abletonlivemcp.max_device "<folder>"`. Keep both generated files together.
 Place **MCP Tap** at the desired point on a track, group or Main. Enable **Stream** on
-exactly one instance and turn it off afterward. It sends raw stereo audio locally while
-playing. See [permissions](permissions.md) for privacy and access details.
+exactly one instance and turn it off afterward. For beat zero, enable Stream a second
+before measuring. Rebuild and reload older copies to pick up the startup buffer and
+queue changes. Playback sends stereo audio locally, including up to 100 ms of preroll.
+See [permissions](permissions.md) for privacy and access details.
 
 - During playback use `live_analyze_audio(seconds=4, max_tap=true)` for an immediate window.
 - For synchronized A/B, stop playback and call `live_analyze_section(start=32, end=48)`.
@@ -124,7 +128,26 @@ mono loss and four-times oversampled peak estimate separately. Null levels indic
 or unavailable measurements. No samples are written or returned. The server retains up to
 32 metric snapshots for comparison for 30 minutes, cleared on restart.
 
+For a preset reload test, put the tap immediately after the instrument and play the same
+isolated MIDI phrase twice with `live_analyze_section`, once before and once after reloading.
+Check `dominant_peak_shift_semitones` for shifts near an octave. A stronger harmonic can
+also move the peak. Compare `matched_envelope_mae_db` (mean absolute difference between
+50 ms levels with a -100 dB floor), matched band deltas and gain. These measure the audio
+at the tap. They cannot identify the patch or verify the MIDI input.
+
 ## Keep edits recoverable
+
+For existing Arrangement MIDI clips, pass `reversible=true` to `live_edit_notes` or
+`live_edit_arrangement_clips`. Use `live_revert_arrangement_clips` with the returned
+`rollback.receipt` to restore the edit. Revert newest first. Restoring removed notes
+assigns new IDs and cannot restore MPE expression. Older receipts may then refuse.
+Loop, marker, take-lane, audio and Session edits do not support this mode.
+
+For exposed parameter writes, pass the returned `rollback.receipt` as `restore` to
+`live_set_device_parameters` with the original track and path, omitting `settings`.
+The host keeps 64 receipts in memory. Expired references, changed values or automation
+block the restore. Only recorded values are covered. Preset changes, hidden settings
+and automation are outside this recovery path.
 
 Use `live_create_arrangement_clips(reversible=True, ...)` for new MIDI clips without
 replacement. Keep `rollback.receipt`. Calling `live_revert_arrangement_clips` previews those

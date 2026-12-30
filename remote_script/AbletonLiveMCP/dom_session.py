@@ -122,16 +122,19 @@ def get_transport(ctx, _p):
 
 def set_tempo(ctx, p, _t):
     bpm = float(_number(p["bpm"], "bpm", 20.0, 999.0))
+    ctx.operations.check_transport()
     ctx.song.tempo = bpm
     return {"tempo": ctx.song.tempo}
 
 
 def play(ctx, _p, _t):
+    ctx.operations.check_transport()
     ctx.song.start_playing()
     return {"is_playing": ctx.song.is_playing}
 
 
 def stop(ctx, _p, _t):
+    ctx.operations.check_transport(recovery=bool(ctx.song.is_playing))
     ctx.song.stop_playing()
     return {"is_playing": ctx.song.is_playing}
 
@@ -327,8 +330,16 @@ def _write_field(entry):
     return row
 
 
+# Fields that move, wrap or retime playback; the others never disturb a transport task.
+TRANSPORT_FIELDS = ("loop", "tempo", "signature", "link_")
+
+
 def set_session(ctx, p, _t):
-    receipt = run_writes(_validate_session(ctx, p), _write_field)
+    entries = _validate_session(ctx, p)
+    if any(entry[0].startswith(TRANSPORT_FIELDS) for entry in entries):
+        loop_on = all(entry[0] == "loop.on" and entry[3] for entry in entries)
+        ctx.operations.check_transport(recovery=loop_on)
+    receipt = run_writes(entries, _write_field)
     receipt["mismatched"] = [r["field"] for r in receipt["applied"] if not r["matches"]]
     receipt["session"] = session_state(ctx, ("transport", "loop", "scale", "groove", "link"))
     return receipt
@@ -389,6 +400,7 @@ def transport(ctx, p, _t):
     state = require(ctx, capability, tuple((song, m) for m in members))
     if action in ("jump_to", "jump_by"):
         _beats(p)  # validate before the write
+    ctx.operations.check_transport(recovery=action == "stop" and bool(song.is_playing))
     run(song, p)
     state_now = read_after(
         lambda: {
@@ -415,6 +427,7 @@ def undo(ctx, p, _t):
     steps = _index(p.get("steps", 1), "steps", UNDO_LIMIT + 1)
     if steps < 1:
         raise Invalid(f"'steps' must be 1..{UNDO_LIMIT}")
+    ctx.operations.check_transport()  # a step back could revert what a running task set
     song = ctx.song
     can = "can_undo" if action == "undo" else "can_redo"
     if not getattr(song, can):

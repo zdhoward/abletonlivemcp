@@ -17,6 +17,8 @@ import json
 import re
 import time
 
+from pydantic import Field
+
 from .adapters import adapters_for, known_roles
 from .bridge import BridgeError
 from .errors import Invalid
@@ -28,6 +30,7 @@ from .models_devices import (
     BuildTarget,
     MacroGroup,
     container_kind,
+    track_kind,
 )
 
 MAX_STAGES = 12
@@ -364,8 +367,145 @@ def _loc(track, path) -> dict:
     return {"track": track, "path": list(path)} if path else {"track": track}
 
 
+# ---- tracks and group signal paths ---------------------------------------------------------
+
+PAGE = 200  # track selectors per get_tracks call (the Remote Script's LIST_LIMIT)
+REF_BATCH = 64  # references per ref_issue / ref_check call
+GROUP_READS = ("groups", "routing", "diagnostics")
+
+
+class GroupPlan(BuildPlan):
+    """A plan on a Group Track (or a rack chain on one). What it processes is set by the group's
+    members and their routing, so both must be unchanged at build time."""
+
+    signal_path: tuple[dict, ...]
+    # references of those tracks, in order: they tell a replaced track from one that looks alike
+    track_refs: tuple[str, ...] = Field(exclude=True, repr=False)
+
+
+def _moved(detail: str) -> Refusal:
+    return Refusal("target_changed", f"the Set changed while its tracks were read ({detail})")
+
+
+def _read_pages(call, include) -> tuple[dict, bool]:
+    """(get_tracks reply for every track, whether it took more than one call). The first reply
+    lists at most PAGE regular tracks."""
+    reply = call("get_tracks", {"include": list(include)})
+    head = {k: reply[k] for k in ("generation", "track_count", "return_count")}
+    rows = {r["track"]: r for r in reply["tracks"]}
+    rest = [i for i in range(head["track_count"]) if i not in rows]
+    for at in range(0, len(rest), PAGE):
+        wanted = rest[at : at + PAGE]
+        try:
+            page = call("get_tracks", {"include": list(include), "tracks": wanted})
+        except BridgeError as exc:
+            if exc.kind != "BadRequest":
+                raise
+            raise _moved("a track is gone") from exc  # an index past the end
+        if any(page[k] != v for k, v in head.items()):
+            raise _moved("track count or session")
+        rows.update({r["track"]: r for r in page["tracks"]})
+    if any(i not in rows for i in rest):
+        raise _moved("a page is incomplete")
+    return {**head, "tracks": list(rows.values())}, bool(rest)
+
+
+def read_tracks(call, include) -> dict:
+    """Every track of the Set as one get_tracks reply; `include` must name "groups". Pages are
+    separate calls, so a paged read is repeated and refused unless both show the same tracks in
+    the same groups."""
+    call = checked(call)
+    reply, paged = _read_pages(call, include)
+    if paged:
+        again, _paged = _read_pages(call, ("groups",))
+
+        def layout(r):
+            rows = [(t["track"], t["name"], t["kind"], t.get("group")) for t in r["tracks"]]
+            return r["generation"], rows
+
+        if layout(reply) != layout(again):
+            raise _moved("order, names or groups")
+    return reply
+
+
+def signal_path(rows: list[dict], group: int) -> list[dict]:
+    """The group, every track inside it at any depth and every track routed straight into those:
+    identity, membership and routing. `rows` come from a read with GROUP_READS."""
+    by_sel = {r["track"]: r for r in rows}
+
+    def inside(sel) -> bool:
+        seen = set()
+        while sel is not None and sel not in seen:
+            if sel == group:
+                return True
+            seen.add(sel)
+            sel = by_sel.get(sel, {}).get("group")
+        return False
+
+    out = []
+    for sel, r in by_sel.items():
+        found = r.get("diagnostics") or {}
+        output = found.get("output") or {}
+        if not inside(sel) and not inside(output.get("track")):
+            continue
+        row = {"track": sel, "name": r["name"], "kind": r["kind"], "group": r.get("group")}
+        for side in ("input_routing", "output_routing"):
+            route = r.get(side) or {}
+            row[side] = [route.get("type"), route.get("channel")]
+        row["output"] = [output.get("state"), output.get("track")]
+        row["bypasses_group"] = any(i["code"] == "group_bypass" for i in found.get("issues", ()))
+        out.append(row)
+    return out
+
+
+def _guard_group(call, track, generation) -> dict:
+    """GroupPlan's extra fields, read from the same Set as the target."""
+    reply = read_tracks(call, GROUP_READS)
+    if reply["generation"] != generation:
+        raise _moved("session")
+    path = signal_path(reply["tracks"], track)
+    refs: list[str] = []
+    for at in range(0, len(path), REF_BATCH):
+        batch = path[at : at + REF_BATCH]
+        targets = [{"kind": track_kind(r["track"]), "track": r["track"]} for r in batch]
+        issued = call("ref_issue", {"targets": targets})["refs"]
+        if [r["name"] for r in issued] != [r["name"] for r in batch]:
+            raise _moved("track names")
+        refs += [r["ref"] for r in issued]
+    return {"signal_path": tuple(path), "track_refs": tuple(refs)}
+
+
+def _verify_group(call, plan: GroupPlan) -> None:
+    """Refuse unless the group still carries exactly the reviewed tracks and routing."""
+    was = {r["track"]: r for r in plan.signal_path}
+    now = {
+        r["track"]: r
+        for r in signal_path(read_tracks(call, GROUP_READS)["tracks"], plan.target.track)
+    }
+    changed = [t for t in {**was, **now} if was.get(t) != now.get(t)]
+    if not changed:
+        refs = [
+            {"kind": track_kind(t), "ref": ref} for t, ref in zip(was, plan.track_refs, strict=True)
+        ]
+        valid: list[bool] = []
+        for at in range(0, len(refs), REF_BATCH):
+            reply = call("ref_check", {"refs": refs[at : at + REF_BATCH]})
+            valid += [r["valid"] for r in reply["results"]]
+        changed = [t for t, ok in zip(was, valid, strict=True) if not ok]
+    if changed:
+        raise ChainError(
+            f"the group's tracks or routing changed since planning (tracks {changed}); "
+            "plan again (nothing built)"
+        )
+
+
 def read_target(call, track, path=()) -> tuple[str, str | None, tuple[str, ...], list[dict]]:
     """(kind, name, device class names, device rows) of a container, read fresh."""
+    return _container(call, track, path)[0]
+
+
+def _container(call, track, path) -> tuple[tuple, bool]:
+    """read_target's tuple, and whether the owning track is a Group Track."""
     info = call("device_list", _loc(track, path))
     owner = info["owner"]
     if path:
@@ -380,19 +520,20 @@ def read_target(call, track, path=()) -> tuple[str, str | None, tuple[str, ...],
         kind = "return" if owner["kind"] == "return_track" else "master"
         name = owner["name"]
     rows = info["devices"]
-    return kind, name, tuple(d["class_name"] for d in rows), rows
+    return (kind, name, tuple(d["class_name"] for d in rows), rows), bool(owner.get("is_group"))
 
 
-def _target(call, track, path) -> tuple[BuildTarget, list[dict]]:
+def _target(call, track, path) -> tuple[BuildTarget, list[dict], dict | None]:
+    """(target, its device rows, GroupPlan's extra fields when a Group Track owns it)."""
     if isinstance(track, bool) or not isinstance(track, (int, str)):
         raise ChainError("'track' must be a track index, 'return:N' or 'master'")
     generation = call("session_info")["generation"]
-    kind, name, devices, rows = read_target(call, track, tuple(path or ()))
+    (kind, name, devices, rows), is_group = _container(call, track, tuple(path or ()))
     target = BuildTarget(
         track=track, path=tuple(path or ()), kind=kind, name=name, generation=generation,
         devices=devices,
     )  # fmt: skip
-    return target, rows
+    return target, rows, _guard_group(call, track, generation) if is_group else None
 
 
 def _issue(call, kind: str, track, path, expect_name=None) -> str:
@@ -457,15 +598,16 @@ def _check_roots(stages, target: BuildTarget) -> None:
             raise ChainError("MIDI effects load only onto a MIDI track or a chain")
 
 
-def _finish_plan(mode, target, stages, report, unverified, extra=(), **kw) -> BuildPlan:
+def _finish_plan(mode, target, stages, report, unverified, extra=(), guard=None, **kw) -> BuildPlan:
     fingerprint = _digest(
         mode,
         [o.model_dump() for o in stages],
         target.model_dump(),
         [repr(a) for r in known_roles() for a in adapters_for(r)],
         *extra,
+        *([guard] if guard else []),  # new references, so planning again never returns a stale plan
     )
-    return BuildPlan(
+    return (GroupPlan if guard else BuildPlan)(
         plan_id=fingerprint[:24],
         fingerprint=fingerprint,
         mode=mode,
@@ -475,6 +617,7 @@ def _finish_plan(mode, target, stages, report, unverified, extra=(), **kw) -> Bu
         intent_complete=not any(o.omitted for o in stages),
         unverified=tuple(unverified),
         expires_in=PLAN_TTL,
+        **(guard or {}),
         **kw,
     )
 
@@ -487,7 +630,7 @@ def make_plan(
     imports this module). Nothing is loaded: plugin controls stay `unverified_until_loaded`."""
     call = checked(call)
     _validate(stages)
-    target, _rows = _target(call, track, path)
+    target, _rows, guard = _target(call, track, path)
     if target.devices and not append:
         raise ChainError("the target must be empty (pass append=true to add after its devices)")
     role_at = [i for i, s in enumerate(stages) if "role" in s]
@@ -522,7 +665,7 @@ def make_plan(
         report.append({"device": s["device"], "exact": True})
     _check_roots(out, target)
     unverified = () if _legacy(target, out) else gate(call, ["load." + target.kind])
-    return _finish_plan("chain", target, out, report, unverified, (preferences,))
+    return _finish_plan("chain", target, out, report, unverified, (preferences,), guard)
 
 
 def make_rack_plan(call, track, path, groups: list[dict]) -> BuildPlan:
@@ -530,9 +673,9 @@ def make_rack_plan(call, track, path, groups: list[dict]) -> BuildPlan:
     set macro values, and list the macro mappings the user makes by hand (12.2 has no mapping
     API). Refused unless chain placement (load, insert_chain, move into a chain) is allowed."""
     call = checked(call)
-    target, rows = _target(call, track, path)
-    if target.kind not in ("audio_track", "midi_track", "return", "master"):
-        raise ChainError("FX-rack mode wraps the devices of a track, return or master")
+    target, rows, guard = _target(call, track, path)
+    if target.kind not in ("audio_track", "midi_track", "group", "return", "master"):
+        raise ChainError("FX-rack mode wraps the devices of a track, group, return or master")
     if not rows or any(d.get("type") != "audio_effect" for d in rows):
         raise ChainError("FX-rack mode needs one or more audio effects (and nothing else)")
     names = [d["name"] for d in rows]
@@ -558,7 +701,7 @@ def make_rack_plan(call, track, path, groups: list[dict]) -> BuildPlan:
     unverified = gate(call, ["load." + target.kind, "rack.insert_chain", "device.move_into_chain"])
     report = [{"wrap": names, "groups": len(groups)}]
     return _finish_plan(
-        "fx_rack", target, [rack], report, unverified, (groups,),
+        "fx_rack", target, [rack], report, unverified, (groups,), guard,
         groups=tuple(MacroGroup(**g) for g in groups), manual_steps=tuple(steps),
     )  # fmt: skip
 
@@ -572,7 +715,7 @@ def make_drum_plan(call, track, pads: list[dict]) -> BuildPlan:
     notes = [p["note"] for p in pads]
     if len(set(notes)) != len(notes):
         raise ChainError("each pad note may appear once")
-    target, _rows = _target(call, track, ())
+    target, _rows, _guard = _target(call, track, ())
     if target.kind != "midi_track" or target.devices:
         raise ChainError("the drum builder needs an empty regular MIDI track")
     stages = [
@@ -675,6 +818,8 @@ def verify_target(call, plan: BuildPlan) -> str:
         raise ChainError(f"the target changed since planning; plan again ({exc})") from exc
     if (kind, name, devices) != (t.kind, t.name, t.devices):
         raise ChainError("the target changed since planning; plan again (nothing built)")
+    if isinstance(plan, GroupPlan):
+        _verify_group(call, plan)
     return _issue(call, REF_KIND[t.kind], t.track, t.path)
 
 
@@ -707,6 +852,8 @@ def _run_stage(call, plan, i, ref, previous, sleep, clock, legacy):
 
     op = None
     try:
+        if isinstance(plan, GroupPlan):
+            _verify_group(call, plan)
         if sub:  # a container that exists only after an earlier stage (a drum pad)
             ref = _issue(call, container_kind(t.track, path), t.track, path)
         load = {"root": st.root, "path": list(st.path)}
@@ -723,6 +870,8 @@ def _run_stage(call, plan, i, ref, previous, sleep, clock, legacy):
         op = _wait_ready(call, op, sleep, clock)
     except Refusal as exc:
         return receipt("not_applied", exc.code, problems=(exc.message,)), exc.code
+    except ChainError as exc:
+        return receipt("not_applied", "target_changed", problems=(str(exc),)), "target_changed"
     except BridgeError as exc:
         outcome = "unknown" if exc.may_have_applied else "not_applied"
         name = op["operation"] if op else None
@@ -736,6 +885,8 @@ def _run_stage(call, plan, i, ref, previous, sleep, clock, legacy):
     index = len(layout) - 1
     loc = _loc(t.track, path + (index,))
     try:
+        if isinstance(plan, GroupPlan):
+            _verify_group(call, plan)
         _kind, cname, devices, _rows = read_target(call, t.track, path)
         if (not sub and cname != t.name) or list(devices) != layout:
             raise ChainError("the target no longer matches the loaded device")
@@ -878,6 +1029,8 @@ def _execute_rack(call, plan: BuildPlan, ref, sleep, clock) -> BuildReceipt:
         before = [_values(call, t.track, base + (j,)) for j in range(n)]
         dev_names = [r["name"] for r in call("device_list", _loc(t.track, t.path))["devices"]]
         if not call("rack", _loc(t.track, rack_path))["chains"]:
+            if isinstance(plan, GroupPlan):
+                _verify_group(call, plan)
             rack_ref = _issue(call, "device", t.track, rack_path)
             made = call("set_rack", {"device": rack_ref, "insert_chain": {"index": 0}})
             if made.get("status") != "complete":
@@ -888,6 +1041,8 @@ def _execute_rack(call, plan: BuildPlan, ref, sleep, clock) -> BuildReceipt:
         i = k + 1
         targets = []
         try:
+            if isinstance(plan, GroupPlan):
+                _verify_group(call, plan)
             dev = _issue(call, "device", t.track, base + (0,), dev_names[k])
             dest = _issue(call, "chain", t.track, base + (n - k, 0))
             targets = [
@@ -897,6 +1052,8 @@ def _execute_rack(call, plan: BuildPlan, ref, sleep, clock) -> BuildReceipt:
             call("move_device", {"targets": targets, "position": k})
         except Refusal as exc:
             return stage(i, "not_applied", exc.code, (exc.message,))
+        except ChainError as exc:
+            return stage(i, "not_applied", "target_changed", (str(exc),))
         except BridgeError as exc:
             sent = bool(targets) and exc.may_have_applied
             outcome = "unknown" if sent else "not_applied"
@@ -906,6 +1063,8 @@ def _execute_rack(call, plan: BuildPlan, ref, sleep, clock) -> BuildReceipt:
     inner = base + (0, 0)
     problems: list[str] = []
     try:
+        if isinstance(plan, GroupPlan):
+            _verify_group(call, plan)
         moved = call("device_list", _loc(t.track, inner))["devices"]
         if [d["class_name"] for d in moved] != list(t.devices):
             problems.append("device order inside the rack chain differs from the original")
