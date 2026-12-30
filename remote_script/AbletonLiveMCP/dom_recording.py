@@ -14,7 +14,8 @@ fresh readback shows the prior state (or the Set changes).
 Playback starts from Live's launch position (``Song.start_time``), not the playhead. When the two
 differ, a recording from a stopped transport first moves the launch position to the playhead and
 switches on only after a later tick has read both there; a first playing beat elsewhere ends it at
-once (``wrong_start``). The launch position is put back afterwards unless the user changed it.
+once (``wrong_start``). The launch position is put back afterwards unless the user changed it or
+is playing or recording by then: it is never written under a running transport.
 
 ``Song.trigger_session_record`` is deliberately not exposed: a second trigger stops a running
 recording, its start waits for launch quantization (so a beat count cannot bound it) and it
@@ -88,6 +89,17 @@ def _bounded(ctx, params, key, attribute, length):
     aligned = launch_was is None or abs(launch_was - start) <= EPS
     st = {"began": None, "played": False, "moved": False, "deadline": now() + LAUNCH_WAIT}
     st["out"] = None  # the result, while the launch position is on its way back
+    armed = [attr for _cap, attr in SWITCHES.values() if getattr(song, attr, False)]
+
+    def recording():
+        """The take itself: from the switch going on until its result. Launching and stopping
+        clips belong to it; before and after, they would start what the task is not watching."""
+        return st["began"] is not None and st["out"] is None
+
+    def taken_over():
+        """The transport runs or a record switch was turned on: the user's, not ours to move."""
+        switches = (attr for _cap, attr in SWITCHES.values() if attr not in armed)
+        return bool(song.is_playing) or any(getattr(song, attr, False) for attr in switches)
 
     def begin():
         """The recording itself; from here on the switch and transport are ours to restore."""
@@ -97,9 +109,11 @@ def _bounded(ctx, params, key, attribute, length):
             song.start_playing()
 
     def send_launch_back():
-        """Write the launch position back unless the user set another; its report row."""
+        """Write the launch position back unless the user set another or took the transport
+        over; its report row."""
         row = {"was": launch_was, "at": launch_position(song), "state": "restored"}
-        if row["at"] is not None and all(abs(row["at"] - b) > EPS for b in (start, launch_was)):
+        moved = row["at"] is not None and all(abs(row["at"] - b) > EPS for b in (start, launch_was))
+        if moved or taken_over():
             row["state"] = "left_to_user"
         elif row["at"] is None or abs(row["at"] - launch_was) > EPS:
             try:
@@ -205,7 +219,13 @@ def _bounded(ctx, params, key, attribute, length):
         if launch_was is None:
             return False
         most = start + (now() - st["began"] + START_SLACK) * float(song.tempo) / 60.0
-        places = [at, at + float(song.loop_length)] if song.loop else [at]
+        places = [at]
+        if song.loop:
+            # Playback wraps only when it began before the loop end; from there on Live plays
+            # past it, so a beat inside the loop is Live's own start, not a wrap.
+            first, span = float(song.loop_start), float(song.loop_length)
+            if start + EPS < first + span and at >= first - EPS:
+                places.append(at + span)
         return not any(start - EPS <= place <= most for place in places)
 
     def step():
@@ -241,6 +261,7 @@ def _bounded(ctx, params, key, attribute, length):
         finalize=finalize,
         hold=unrestored,
         limit=MAX_SECONDS + TASK_SLACK + 2 * LAUNCH_WAIT,
+        controls=recording,
     )
     if aligned:
         begin()

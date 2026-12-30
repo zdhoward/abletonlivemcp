@@ -703,3 +703,82 @@ def test_a_measurement_is_refused_while_recording(rig):
     assert "code" not in rig.d("record", {"generation": rig.gen, **on})
     refused = rig.d("meter_range", {"generation": rig.gen, "start": 100, "end": 104})
     assert refused["code"] == "transport_busy", refused
+
+
+@pytest.mark.parametrize("ending", ["tick", "disconnect"])
+def test_a_user_seek_during_a_startup_without_a_launch_position_wins(rig, ending):
+    """Without ``start_time`` no beat during startup counted as a user's seek, so beat 300 was
+    sent back to 8."""
+    del rig.song.start_time
+    rig.begin()
+    rig.until(lambda _s: rig.song.is_playing)
+    rig.song.current_song_time = 300.0
+    if ending == "disconnect":
+        rig.d.operations.invalidate()
+        result = rig.snap()["result"]["cleanup"]["result"]
+    else:
+        result = rejected(rig.run(), "position_jump")["result"]
+    assert 300.0 <= rig.song.current_song_time < 301 and not rig.song.is_playing, result
+    assert result["restored"]["playhead"]["state"] == "left_to_user", result
+
+
+@pytest.mark.parametrize("ending", ["tick", "disconnect"])
+def test_a_wrong_start_without_a_launch_position_is_still_put_back(rig, monkeypatch, ending):
+    del rig.song.start_time
+    monkeypatch.setattr(Song, "continue_playing", lambda s: s.__dict__.update(
+        current_song_time=8.0, is_playing=True))  # fmt: skip
+    rig.begin()
+    rig.until(lambda _s: rig.song.is_playing)
+    if ending == "disconnect":
+        rig.d.operations.invalidate()
+    else:
+        rejected(rig.run(), "wrong_start")
+    assert rig.song.current_song_time == 8.0 and not rig.song.is_playing
+
+
+def active_launch_writes(monkeypatch, song):
+    """Launch-position writes made while the transport plays or a record switch is on."""
+    at, bad = {"launch": song.start_time}, []
+
+    def write(self, value):
+        if self.is_playing or dom_meter._recording(self):
+            bad.append(value)
+        at["launch"] = value
+
+    prop = property(lambda _s: at["launch"], write)
+    monkeypatch.setattr(Song, "start_time", prop, raising=False)
+    return bad
+
+
+@pytest.mark.parametrize("ending", ["tick", "disconnect"])
+@pytest.mark.parametrize(
+    ("phase", "switch"),
+    [
+        ("seek", "is_playing"),
+        ("seek", "record_mode"),
+        ("sample", "session_record"),
+        ("restore", "arrangement_overdub"),
+    ],
+)
+def test_a_transport_the_user_took_over_keeps_its_launch_position(
+    rig, monkeypatch, phase, switch, ending
+):
+    """The return wrote ``start_time`` under a playback or recording the user had started."""
+    bad = active_launch_writes(monkeypatch, rig.song)
+    rig.begin()
+    rig.tick()  # the seek: playhead and launch position at 100, still stopped
+    if phase != "seek":
+        rig.sampling()
+    if phase == "restore":
+        rig.until(lambda _s: not rig.song.is_playing)  # our stop; nothing sent back yet
+    setattr(rig.song, switch, True)
+    if ending == "disconnect":
+        rig.d.operations.invalidate()
+        result = rig.snap()["result"]["cleanup"]["result"]
+    else:
+        result = rig.run()["result"]
+    assert bad == [] and rig.song.start_time == 100, result
+    assert getattr(rig.song, switch) is True
+    assert result["restored"]["transport"] == "left_to_user", result
+    assert result["restored"]["launch_position"]["state"] == "left_to_user", result
+    assert "cleanup_errors" not in result and result.get("status") != "cleanup_failed"

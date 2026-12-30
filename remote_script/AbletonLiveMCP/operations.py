@@ -55,9 +55,11 @@ step raised or its readback does not show the prior state) is never ``ready``: t
 with ``hold=fn`` keeps its exclusion (``blocking_task``) while it is unresolved and ``fn()`` (a
 fresh readback) still says the prior state is not back; a Set change or disconnect releases it.
 ``check_transport`` refuses transport, session, cue, recording and launch writes while a task of
-``TRANSPORT_TASKS`` excludes them that way. A running bounded recording still lets its own
-controls through (``recording=True``: stop, launching or stopping clips), and once a task has
-ended the writes that put its leftovers right pass (``recovery=True``).
+``TRANSPORT_TASKS`` excludes them that way. A bounded recording still lets its own controls
+through (``recording=True``: launching or stopping clips), but only while the take runs
+(``start_task(..., controls=fn)``), not while it waits to start or puts things back. Stopping a
+running transport passes a recording at any point (``stopping=True``), and once a task has ended
+the writes that put its leftovers right pass (``recovery=True``).
 
 ``tick`` is called from the entry point's ``update_display``; a soft monotonic budget of
 ``TICK_BUDGET`` s per call stops it between operations (a single native call cannot be preempted).
@@ -132,8 +134,11 @@ class Task:
 
     track = None  # never matches a load target
 
-    def __init__(self, op_id, kind, step, generation, now, timeout, finalize=None, hold=None):
+    def __init__(
+        self, op_id, kind, step, generation, now, timeout, finalize=None, hold=None, controls=None
+    ):
         self.id, self.kind, self.step, self.generation = op_id, kind, step, generation
+        self.controls = controls  # True while the task lets its own controls through
         self.finalize = finalize  # runs once when the task ends without its own ending
         self.hold = hold  # unresolved: True while a readback says the prior state is not back
         self.state, self.reason, self.result = PENDING, None, None
@@ -234,9 +239,11 @@ class Operations:
         finalize=None,
         hold=None,
         limit=MAX_TASK_TIMEOUT,
+        controls=None,
     ):
         """Record a step task (cue protocol etc.); returns its snapshot. Refused when the ring is
-        full of unresolved records. ``finalize`` and ``hold``: see the module docstring.
+        full of unresolved records. ``finalize``, ``hold`` and ``controls``: see the module
+        docstring.
         ``limit``: the timeout's cap; only a task that plays a range raises it (dom_meter)."""
         if not isinstance(kind, str) or not kind or not callable(step):
             raise ValueError("internal: a task needs a kind and a step callable")
@@ -256,6 +263,7 @@ class Operations:
             timeout,
             finalize,
             hold,
+            controls,
         )
         self._ring[task.id] = task
         self.tasks_started += 1
@@ -282,16 +290,28 @@ class Operations:
             op.hold = None  # a readback showed the prior state; released for good
         return None
 
-    def check_transport(self, recovery=False, recording=False):
+    @staticmethod
+    def _takes_controls(task):
+        if task.controls is None:
+            return False
+        try:
+            return bool(task.controls())
+        except Exception:  # noqa: BLE001 - cannot show the take is running: refuse
+            return False
+
+    def check_transport(self, recovery=False, recording=False, stopping=False):
         """Refuse a write that would fight a task over the transport. ``recovery``: the write
         only puts back what a failed cleanup left, so it passes once the task has ended.
-        ``recording``: a control people use while recording, so a running one lets it through."""
+        ``recording``: a control people use while recording, so a bounded recording lets it
+        through while its take runs. ``stopping``: the write stops a running transport, which a
+        bounded recording lets through at any point."""
         for kind in TRANSPORT_TASKS:
             active = self.blocking_task(kind)
             if active is None:
                 continue
             if self._ring[active].state == PENDING:
-                if recording and kind == "record:":
+                task = self._ring[active]
+                if kind == "record:" and (stopping or recording and self._takes_controls(task)):
                     continue
                 raise Refused(
                     "transport_busy", f"operation {active} is using the transport; poll it"

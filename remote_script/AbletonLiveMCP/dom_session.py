@@ -134,7 +134,8 @@ def play(ctx, _p, _t):
 
 
 def stop(ctx, _p, _t):
-    ctx.operations.check_transport(recovery=bool(ctx.song.is_playing), recording=True)
+    playing = bool(ctx.song.is_playing)
+    ctx.operations.check_transport(recovery=playing, recording=True, stopping=playing)
     ctx.song.stop_playing()
     return {"is_playing": ctx.song.is_playing}
 
@@ -406,7 +407,8 @@ def transport(ctx, p, _t):
         _beats(p)  # validate before the write
     # The ways back after a failed cleanup: stop a running transport, move a stopped playhead.
     recovery = action == ("stop" if song.is_playing else "jump_to")
-    ctx.operations.check_transport(recovery, recording=action in RECORDING_CONTROLS)
+    stopping = action == "stop" and bool(song.is_playing)
+    ctx.operations.check_transport(recovery, action in RECORDING_CONTROLS, stopping)
     run(song, p)
     state_now = read_after(
         lambda: {

@@ -21,9 +21,11 @@ says what is not back, or what the finalizer could not see back). What the user 
 transport they stopped stays stopped where they left it, a playhead they moved stays there, and a
 recording they started is never stopped. Live may play on for a tick after our stop: that is not
 a user's move. A wrong start by Live runs from where it was before, so any other beat during
-startup is a user's seek (``_Run.strayed``). After a failed cleanup the transport stays reserved
-(``_Run.unresolved``) until a readback shows the state back or taken over by the user. A launch
-position that is not back is reported but reserves nothing: no tool here can move it.
+startup is a user's seek (``_Run.strayed``), with or without a launch position. While the user
+plays or records, the launch position is not written either: it stays where it is and reads
+``left_to_user``. After a failed cleanup the transport stays reserved (``_Run.unresolved``) until
+a readback shows the state back or taken over by the user. A launch position that is not back is
+reported but reserves nothing: no tool here can move it.
 """
 
 import math
@@ -271,7 +273,7 @@ class _Run:
             return all(abs(at - beat) > EPS for beat in origins)
         if not self.started:
             return True
-        if self.follows(at) is None or self.launch_was is None:
+        if self.follows(at) is None:
             return False
         if song.loop:
             origins.append(float(song.loop_start))
@@ -363,6 +365,9 @@ class _Run:
         """The launch position is ours to put back and not back; notices one the user set."""
         if not self.launch_set or self.keep_launch:
             return False
+        if self.keep_transport:  # the user plays or records: a write could move where they are
+            self.keep_launch = True
+            return False
         at = launch_position(self.ctx.song)
         if at is None:  # unreadable: still ours, not seen back
             return True
@@ -402,7 +407,8 @@ class _Run:
         last look; returns ``(playing, at)``."""
         song = self.ctx.song
         playing, at = bool(song.is_playing), float(song.current_song_time)
-        if playing and (self.stopped or not self.started):  # someone else's start
+        # Someone else's start, or a recording they armed.
+        if (playing and (self.stopped or not self.started)) or _recording(song):
             self.keep_transport = self.keep_playhead = True
         stopping = self.started and not self.stopped  # up to the first look that sees the stop
         self.stopped = self.stopped or not playing
