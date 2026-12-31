@@ -34,7 +34,7 @@ CONTENT = (
     "name", "color_index", "muted", "start_time", "end_time", "length", "looping", "loop_start",
     "loop_end", "start_marker", "end_marker", "signature_numerator", "signature_denominator",
     "launch_mode", "launch_quantization", "legato", "velocity_amount", "has_groove",
-    "has_envelopes",
+    "has_envelopes", "groove",
 )  # fmt: skip
 
 # Fields a reversible edit may change: plain values that never move the clip or its neighbours.
@@ -54,7 +54,10 @@ def _content(clip, notes=None):
     raw = wide(clip)
     if notes is not None and len(raw) != notes:
         return None
-    fields = tuple(getattr(clip, name, None) for name in CONTENT)
+    # Live may reject reading an absent groove. An assigned groove must be readable,
+    # since two different pool entries can share the same name and has_groove flag.
+    groove = clip.groove if getattr(clip, "has_groove", False) else None
+    fields = tuple(groove if name == "groove" else getattr(clip, name, None) for name in CONTENT)
     return fields, tuple(sorted(tuple(getattr(n, f) for f in FIELDS) for n in raw))
 
 

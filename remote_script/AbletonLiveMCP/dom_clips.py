@@ -8,6 +8,7 @@ references issued by ``ref_issue`` and runs two-pass (validate all, then write w
 
 import os
 
+from . import dom_song
 from .core import Invalid
 from .dom_common import (
     BATCH_LIMIT,
@@ -37,6 +38,7 @@ from .dom_common import (
 ANY_KIND = "any"  # safety.ANY_KIND; importing it here is circular (safety imports dom_*)
 
 CAPABILITIES = {
+    "clip.groove": (UNVERIFIED, "P-22 assigned a Session groove. Clearing with None failed"),
     "clip.create_audio": (SUPPORTED, "P-08: ClipSlot.create_audio_clip, absolute path"),
     "clip.duplicate": (UNVERIFIED, "ClipSlot.duplicate_clip_to; no 12.2 probe yet"),
     "arrangement.delete_clip": (
@@ -90,7 +92,16 @@ def warp_rows(clip):
     return rows[:MARKER_LIMIT]
 
 
-def clip_row(clip, detail=False):
+def _clip_groove(clip, pool):
+    """Never infer membership from a name. An unreadable assignment is not an empty one."""
+    current = _get(clip, "groove")
+    if current is None:
+        return None
+    index = next((i for i, g in enumerate(pool) if _same(current, g)), None)
+    return {"index": index, "name": _get(current, "name")}
+
+
+def clip_row(clip, detail=False, pool=None):
     """A compact readback row (``detail`` adds launch, audio and warp fields)."""
     audio = is_audio(clip)
     row = {
@@ -101,6 +112,7 @@ def clip_row(clip, detail=False):
         "loop": [_get(clip, "loop_start"), _get(clip, "loop_end")],
         "markers": [_get(clip, "start_marker"), _get(clip, "end_marker")],
         "muted": _get(clip, "muted"),
+        "has_groove": _get(clip, "has_groove"),
         "color_index": _get(clip, "color_index"),
     }
     if _get(clip, "is_arrangement_clip", False):
@@ -111,6 +123,8 @@ def clip_row(clip, detail=False):
     else:
         row["is_playing"] = _get(clip, "is_playing")
     if detail:
+        if pool is not None:
+            row["groove"] = _clip_groove(clip, pool) if row["has_groove"] else None
         row.update(
             launch_mode=_named(LAUNCH_MODES, _get(clip, "launch_mode")),
             launch_quantization=_named(QUANTIZATIONS, _get(clip, "launch_quantization")),
@@ -144,6 +158,7 @@ def get_clips(ctx, p):
     filters, ``ROW_LIMIT`` rows, ``truncated``)."""
     detail = p.get("detail") is True
     song = ctx.song
+    pool = dom_song.groove_entries(song) if detail else None
     addrs = p.get("clips")
     if addrs is not None:
         if not isinstance(addrs, list) or not 1 <= len(addrs) <= BATCH_LIMIT:
@@ -158,7 +173,7 @@ def get_clips(ctx, p):
                     rows.append({**_addr(addr), "empty": True})
                     continue
             clip = clip_address_nodes(song, _addr(addr))[-1][1]
-            rows.append({**_addr(addr), **clip_row(clip, detail)})
+            rows.append({**_addr(addr), **clip_row(clip, detail, pool)})
         return {"clips": rows, "truncated": False}
     tracks = range(len(song.tracks))
     if p.get("track") is not None:
@@ -176,7 +191,7 @@ def get_clips(ctx, p):
             if len(rows) >= ROW_LIMIT:
                 truncated = True
                 break
-            rows.append({"track": t, "scene": s, **clip_row(slots[s].clip, detail)})
+            rows.append({"track": t, "scene": s, **clip_row(slots[s].clip, detail, pool)})
     return {"clips": rows, "truncated": truncated}
 
 
@@ -303,22 +318,62 @@ def clip_kind(resolved, where, allowed=CLIP_KINDS):
     return kind
 
 
-def set_clips(_ctx, p, t):
+def clip_edit_pool(ctx, items, resolved):
+    """All targets see the pre-write state. Check cross-target Warp changes up front."""
+    unwarped = [resolved[i].obj for i, item in enumerate(items) if item.get("warping") is False]
+    for i, item in enumerate(items):
+        if "groove" in item and any(_same(resolved[i].obj, c) for c in unwarped):
+            raise Invalid(f"targets[{i}]: cannot disable warping and assign a groove on one clip")
+    return dom_song.groove_entries(ctx.song)
+
+
+def clip_writes(ctx, resolved, item, where, pool):
+    """Prepare the shared Session/Arrangement edit, including a native pool handle."""
+    clip = resolved.obj
+    writes = validate_fields(clip, item, where)
+    if "groove" not in item:
+        return writes
+    if _in_take_lane(resolved):
+        require(ctx, "arrangement.take_lanes")
+    if is_audio(clip) and not _get(clip, "warping"):
+        raise Invalid(f"{where}: a groove needs already warped audio")
+    require(ctx, "clip.groove", ((clip, "has_groove"), (clip, "groove")))
+    sel = item["groove"]
+    if not isinstance(sel, dict) or set(sel) != {"index", "expect_name"}:
+        raise Invalid(f"{where}: groove needs index and expect_name. Clear it in Live")
+    if not pool:
+        raise Invalid(f"{where}: no groove available in the Groove Pool")
+    groove = pool[_index(sel["index"], f"{where}.groove.index", len(pool))]
+    if not isinstance(sel["expect_name"], str) or sel["expect_name"] != groove.name:
+        raise Refused("name_mismatch", f"{where}: the groove is named {groove.name!r}")
+    writes.append(("groove", groove))
+    return writes
+
+
+def write_clip(clip, writes, pool):
+    apply_fields(clip, writes)
+    for attr, value in writes:
+        if attr == "groove" and (not clip.has_groove or not _same(clip.groove, value)):
+            raise Invalid("groove assignment did not read back. Recheck the clip and pool")
+    return clip_row(clip, detail=True, pool=pool)
+
+
+def set_clips(ctx, p, t):
     """Field writes on session/arrangement clips (two-pass; receipt with detailed readback)."""
     items, resolved = p.get("targets"), t["targets"]
+    pool = clip_edit_pool(ctx, items, resolved)
 
     def validate(i, item):
         clip_kind(resolved[i], f"targets[{i}]")
         clip = resolved[i].obj
-        writes = validate_fields(clip, item, f"targets[{i}]")
+        writes = clip_writes(ctx, resolved[i], item, f"targets[{i}]", pool)
         if not writes:
             raise Invalid(f"targets[{i}]: nothing to set")
         return clip, writes
 
     def write(entry):
         clip, writes = entry
-        apply_fields(clip, writes)
-        return clip_row(clip, detail=True)
+        return write_clip(clip, writes, pool)
 
     return two_pass(items, validate, write)
 

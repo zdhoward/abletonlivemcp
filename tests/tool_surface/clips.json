@@ -6,7 +6,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Create clips in empty Session slots: MIDI (length beats, optional notes) or audio (file:\nabsolute path, audio track). Returns readback with new note_ids. if_exists for an occupied\nslot: \"error\" (default; the whole batch is refused, nothing written), \"skip\" (leave that\nclip alone, create the rest; skipped slots are listed) or \"replace\" (validate everything,\nthen delete the old clip and create; rows say replaced; needs the local \"delete\"\npermission and your confirmation). Re-running with skip or replace is idempotent.\nArrangement: live_create_arrangement_clips; from a .mid: live_import_midi.",
+  "description": "Create Session MIDI (length in beats, optional notes) or audio (absolute file on an\naudio track). Returns new note_ids. Occupied slots refuse the batch by default.\nif_exists=\"skip\" lists skipped slots. \"replace\" validates all before deleting occupants\nand needs delete permission and confirmation. Both modes are idempotent.\nSee live_create_arrangement_clips and live_import_midi.",
   "inputSchema": {
    "$defs": {
     "NewClip": {
@@ -235,7 +235,7 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
-  "description": "Clips by address, or scan Session clips (filter by track/scene; 128 rows max).\ndetail=True adds launch, audio and warp-marker fields. length is the loop/source length;\nstart, end and arrangement_length are timeline beats. Note contents: live_get_notes.",
+  "description": "Clips by address, or scan Session clips (filter by track/scene; 128 rows max).\ndetail=True adds has_groove, groove (pool index/name), launch, audio and warp markers.\nlength is the loop/source length;\nstart, end and arrangement_length are timeline beats. Note contents: live_get_notes.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {
@@ -259,8 +259,7 @@
          "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
          "type": "string"
         }
-       ],
-       "description": "Track index, \"return:N\" or \"master\""
+       ]
       }
      },
      "required": [
@@ -286,8 +285,7 @@
          "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
          "type": "string"
         }
-       ],
-       "description": "Track index, \"return:N\" or \"master\""
+       ]
       }
      },
      "required": [
@@ -391,7 +389,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Set clip fields (Session or arrangement). loop/markers are [start, end] beats; gain,\npitch_*, warping, warp_mode need audio clips. Validates all, then writes; receipt.\nNotes: live_edit_notes; warp markers or crop: live_edit_audio_clip (editing toolset).",
+  "description": "Set clip fields (Session or arrangement). loop/markers are [start, end] beats; gain,\npitch_*, warping, warp_mode need audio clips. Validates all, then writes; receipt.\nAssign groove={index, expect_name} from live_get_session(include=[\"groove\"]) to MIDI\nor warped audio. Applies to the entire clip. Leaves notes and global amounts alone.\nClear in Live. Notes: live_edit_notes. Warp markers or crop: live_edit_audio_clip.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {
@@ -415,8 +413,7 @@
          "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
          "type": "string"
         }
-       ],
-       "description": "Track index, \"return:N\" or \"master\""
+       ]
       }
      },
      "required": [
@@ -442,8 +439,7 @@
          "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
          "type": "string"
         }
-       ],
-       "description": "Track index, \"return:N\" or \"master\""
+       ]
       }
      },
      "required": [
@@ -478,6 +474,9 @@
        "maximum": 1,
        "minimum": 0,
        "type": "number"
+      },
+      "groove": {
+       "$ref": "#/$defs/ClipGroove"
       },
       "launch_mode": {
        "enum": [
@@ -578,6 +577,24 @@
      },
      "required": [
       "clip"
+     ],
+     "type": "object"
+    },
+    "ClipGroove": {
+     "additionalProperties": false,
+     "properties": {
+      "expect_name": {
+       "maxLength": 256,
+       "type": "string"
+      },
+      "index": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "index",
+      "expect_name"
      ],
      "type": "object"
     }

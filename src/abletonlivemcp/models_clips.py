@@ -60,12 +60,20 @@ def check_note_total(clips) -> None:
         )
 
 
+class ClipGroove(Model):
+    """An existing Groove Pool entry from live_get_session(include=["groove"])."""
+
+    index: Annotated[int, Field(strict=True, ge=0)]
+    expect_name: ExpectName
+
+
 class ClipFields(Model):
     """Settable clip fields; loop/markers are [start, end] (widened before narrowing)."""
 
     name: Name | None = None
     color_index: Annotated[int, Field(ge=0, le=69)] | None = None
     muted: bool | None = None
+    groove: ClipGroove | None = None
     looping: bool | None = None
     loop: Span | None = None
     markers: Span | None = None
@@ -228,6 +236,7 @@ class WarpOp(Model):
 
 __all__ = [
     "ArrangementClipAddr", "ArrangementEdit", "AutoParam", "AutomationEdit", "ClipAddr",
-    "ClipEdit", "ClipFields", "ClipRef", "CueAdd", "CueEdit", "NewArrangementClip", "NewClip",
-    "Note", "NoteMod", "NoteRange", "Quantize", "Ramp", "Region", "Step", "Transpose", "WarpOp",
+    "ClipEdit", "ClipFields", "ClipGroove", "ClipRef", "CueAdd", "CueEdit", "NewArrangementClip",
+    "NewClip", "Note", "NoteMod", "NoteRange", "Quantize", "Ramp", "Region", "Step", "Transpose",
+    "WarpOp",
 ]  # fmt: skip

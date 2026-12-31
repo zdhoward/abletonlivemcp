@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Literal
 
 from ..models import ClipRef, ResponseFormat, TrackSel
-from ..models_clips import ClipEdit, NewClip, check_note_total
+from ..models_clips import ClipEdit, ClipFields, NewClip, check_note_total
 from ..server import (
     Plan,
     _call,
@@ -22,6 +22,7 @@ from ..server import (
     issue_refs,
     planned,
     shape,
+    unsupported,
 )
 
 CONCISE = ("track", "scene", "arrangement", "name", "kind", "length", "start", "is_playing")
@@ -30,6 +31,14 @@ CONCISE += ("empty", "end", "arrangement_length")  # the last two: arrangement c
 
 def fields(model, skip: tuple[str, ...]) -> dict:
     return model.model_dump(exclude_none=True, by_alias=True, exclude=set(skip))
+
+
+def check_clip_grooves(targets: list[ClipFields]) -> None:
+    # Older scripts ignore unfamiliar fields and could apply the rest of a mixed edit.
+    if any(t.groove is not None for t in targets):
+        report = _call("hello").get("capability_report", {})
+        if report.get("clip.groove", {}).get("state") not in ("supported", "unverified"):
+            raise unsupported("clip.groove", "check live_hello and update the Remote Script")
 
 
 @_read
@@ -41,7 +50,8 @@ def live_get_clips(
     response_format: ResponseFormat = "concise",
 ) -> dict:
     """Clips by address, or scan Session clips (filter by track/scene; 128 rows max).
-    detail=True adds launch, audio and warp-marker fields. length is the loop/source length;
+    detail=True adds has_groove, groove (pool index/name), launch, audio and warp markers.
+    length is the loop/source length;
     start, end and arrangement_length are timeline beats. Note contents: live_get_notes."""
     params = {"detail": detail or response_format == "detailed"}
     if clips is not None:
@@ -88,13 +98,11 @@ def _plan_replace(args: dict) -> Plan:
 def live_create_clips(
     clips: list[NewClip], if_exists: Literal["error", "skip", "replace"] = "error"
 ) -> dict:
-    """Create clips in empty Session slots: MIDI (length beats, optional notes) or audio (file:
-    absolute path, audio track). Returns readback with new note_ids. if_exists for an occupied
-    slot: "error" (default; the whole batch is refused, nothing written), "skip" (leave that
-    clip alone, create the rest; skipped slots are listed) or "replace" (validate everything,
-    then delete the old clip and create; rows say replaced; needs the local "delete"
-    permission and your confirmation). Re-running with skip or replace is idempotent.
-    Arrangement: live_create_arrangement_clips; from a .mid: live_import_midi."""
+    """Create Session MIDI (length in beats, optional notes) or audio (absolute file on an
+    audio track). Returns new note_ids. Occupied slots refuse the batch by default.
+    if_exists="skip" lists skipped slots. "replace" validates all before deleting occupants
+    and needs delete permission and confirmation. Both modes are idempotent.
+    See live_create_arrangement_clips and live_import_midi."""
     check_note_total(clips)
     skipped: list[dict] = []
     if if_exists == "skip":
@@ -129,7 +137,10 @@ def live_create_clips(
 def live_set_clips(targets: list[ClipEdit]) -> dict:
     """Set clip fields (Session or arrangement). loop/markers are [start, end] beats; gain,
     pitch_*, warping, warp_mode need audio clips. Validates all, then writes; receipt.
-    Notes: live_edit_notes; warp markers or crop: live_edit_audio_clip (editing toolset)."""
+    Assign groove={index, expect_name} from live_get_session(include=["groove"]) to MIDI
+    or warped audio. Applies to the entire clip. Leaves notes and global amounts alone.
+    Clear in Live. Notes: live_edit_notes. Warp markers or crop: live_edit_audio_clip."""
+    check_clip_grooves(targets)
     refs = issue_refs([{**clip_selector(t.clip), "expect_name": t.expect_name} for t in targets])
     items = [
         {

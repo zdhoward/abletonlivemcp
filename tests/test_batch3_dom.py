@@ -62,6 +62,12 @@ class Envelope:
 
 
 class Clip:
+    groove = None
+
+    @property
+    def has_groove(self):
+        return self.groove is not None
+
     def __init__(self, length=4.0, audio=False, start=None):
         self.name, self.length, self.color_index, self.muted = "clip", length, 0, False
         self.is_audio_clip, self.is_midi_clip = audio, not audio
@@ -433,6 +439,150 @@ def test_get_clips_scan_and_address_rows(env):
     assert [(r["track"], r["scene"]) for r in rows] == [(0, 0)]
     one = dispatch("get_clips", {"clips": [{"track": 0, "scene": 1}], "detail": True})
     assert one["clips"][0]["empty"] is True
+
+
+@pytest.fixture(params=["set_clips", "edit_arrangement_clips"])
+def groove_env(env, request):
+    song, dispatch = env
+    # Separate Live handles can share a display name.
+    song.groove_pool = Spec(grooves=[Spec(name="Swing"), Spec(name="Swing")])
+    song.groove_amount = 0.75
+    track = song.tracks[0]
+    if request.param == "set_clips":
+        clips = [midi_clip(song), Clip()]
+        track.clip_slots[1].clip = clips[1]
+        kind, key = "clip", "scene"
+    else:
+        clips = track.arrangement_clips = [Clip(start=0.0), Clip(start=4.0)]
+        kind, key = "arr_clip", "arrangement"
+    addresses = [{"track": 0, key: i} for i in range(2)]
+    targets = refs(dispatch, *[{"kind": kind, **addr} for addr in addresses])
+    return request.param, clips, addresses, targets
+
+
+def test_groove_assignment_and_detail_distinguish_same_name_handles(env, groove_env):
+    song, dispatch = env
+    method, clips, addresses, targets = groove_env
+    clips[0].notes = [Note(1, 60, 0.25, 0.5)]
+    before = vars(clips[0].notes[0]).copy()
+    edits = [item(r, groove={"index": i, "expect_name": "Swing"}) for i, r in enumerate(targets)]
+    out = ok(dispatch(method, {"targets": edits}))
+    rows = dispatch("get_clips", {"clips": addresses, "detail": True})["clips"]
+    for i, clip in enumerate(clips):
+        assert clip.groove is song.groove_pool.grooves[i]
+        for row in (out["applied"][i], rows[i]):
+            assert row["has_groove"] is True
+            assert row["groove"] == {"index": i, "name": "Swing"}
+    assert [vars(n) for n in clips[0].notes] == [before]
+    assert song.groove_amount == 0.75
+
+
+def test_unassigned_groove_is_explicit_in_detail_and_applied_rows(env, groove_env):
+    _, dispatch = env
+    method, _, addresses, targets = groove_env
+    detail = dispatch("get_clips", {"clips": addresses, "detail": True})
+    out = ok(dispatch(method, {"targets": [item(targets[0], name="Hook")]}))
+    for row in (detail["clips"][0], out["applied"][0]):
+        assert row["has_groove"] is False
+        assert row["groove"] is None
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"index": 2, "expect_name": "Swing"},
+        {"index": -1, "expect_name": "Swing"},
+        {"index": True, "expect_name": "Swing"},
+        {"index": 0, "expect_name": "Swing", "timing_amount": 50},
+        {"index": 0},
+        {"expect_name": "Swing"},
+        "Swing",
+    ],
+)
+def test_invalid_groove_refuses_entire_batch(env, groove_env, selector):
+    _, dispatch = env
+    method, clips, _, (first, second) = groove_env
+    edits = [item(first, name="Hook"), item(second, name="Verse", groove=selector)]
+    bad(dispatch, method, {"targets": edits}, "groove|expect_name")
+    assert all(c.name == "clip" and c.groove is None for c in clips)
+
+
+def test_stale_groove_name_refuses_before_other_edits(env, groove_env):
+    _, dispatch = env
+    method, clips, _, (first, second) = groove_env
+    edits = [item(first, muted=True), item(second, groove={"index": 0, "expect_name": "swing"})]
+    assert dispatch(method, {"targets": edits})["code"] == "name_mismatch"
+    assert not clips[0].muted and clips[1].groove is None
+
+
+def test_silent_groove_mismatch_reports_partial(env, groove_env, monkeypatch):
+    song, dispatch = env
+    method, clips, _, (first, second) = groove_env
+    original = song.groove_pool.grooves[0]
+    monkeypatch.setattr(Clip, "groove", property(lambda self: original, lambda self, value: None))
+    edits = [item(first, groove={"index": 1, "expect_name": "Swing"}), item(second, name="Hook")]
+    out = dispatch(method, {"targets": edits})
+    assert out["status"] == "partial" and out["stopped_at"] == 0
+    assert out["applied"] == []
+    assert out["items"][1]["outcome"] == "not_attempted"
+    assert clips[1].name == "clip"
+
+
+@pytest.mark.parametrize("method", ["set_clips", "edit_arrangement_clips"])
+def test_unwarped_audio_refuses_groove(env, method):
+    song, dispatch = env
+    song.groove_pool = Spec(grooves=[Spec(name="Swing")])
+    track = song.tracks[1]
+    if method == "set_clips":
+        track.clip_slots[0].clip = clip = Clip(audio=True)
+        (ref,) = refs(dispatch, {"kind": "clip", "track": 1, "scene": 0})
+    else:
+        clip = Clip(audio=True, start=0.0)
+        track.arrangement_clips.append(clip)
+        (ref,) = refs(dispatch, {"kind": "arr_clip", "track": 1, "arrangement": 0})
+    clip.warping = False
+    edit = item(ref, name="Hook", groove={"index": 0, "expect_name": "Swing"})
+    bad(dispatch, method, {"targets": [edit]}, "warp")
+    assert clip.name == "clip" and clip.groove is None and not clip.warping
+
+
+@pytest.mark.parametrize("method", ["set_clips", "edit_arrangement_clips"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_groove_and_warp_targets_refuse_before_any_write(env, method, reverse):
+    song, dispatch = env
+    song.groove_pool = Spec(grooves=[Spec(name="Swing")])
+    song.tracks[1].arrangement_clips.append(clip := Clip(audio=True, start=0.0))
+    addr = {"kind": "arr_clip", "track": 1, "arrangement": 0}
+    first, second = refs(dispatch, addr, addr)
+    edits = [item(first, warping=False), item(second, groove={"index": 0, "expect_name": "Swing"})]
+    bad(dispatch, method, {"targets": edits[::-1] if reverse else edits}, "warp")
+    assert clip.warping and not clip.has_groove
+
+
+def test_warped_audio_can_switch_grooves_without_changing_warp(env):
+    song, dispatch = env
+    song.groove_pool = Spec(grooves=[Spec(name="A"), Spec(name="B")])
+    song.tracks[1].clip_slots[0].clip = clip = Clip(audio=True)
+    clip.groove = song.groove_pool.grooves[0]
+    (ref,) = refs(dispatch, {"kind": "clip", "track": 1, "scene": 0})
+    edit = item(ref, groove={"index": 1, "expect_name": "B"})
+    bad(dispatch, "set_clips", {"targets": [dict(edit, warping=False)]}, "warp")
+    assert clip.warping and clip.groove is song.groove_pool.grooves[0]
+    row = ok(dispatch("set_clips", {"targets": [edit]}))["applied"][0]
+    assert row["warping"] and row["groove"] == {"index": 1, "name": "B"}
+
+
+def test_reversible_arrangement_edit_refuses_groove_before_writing(env):
+    # P-22: Live rejects assigning None to restore an unassigned clip.
+    song, dispatch = env
+    song.groove_pool = Spec(grooves=[Spec(name="Swing")])
+    clip = Clip(start=0.0)
+    song.tracks[0].arrangement_clips.append(clip)
+    (ref,) = refs(dispatch, {"kind": "arr_clip", "track": 0, "arrangement": 0})
+    edit = item(ref, name="Hook", groove={"index": 0, "expect_name": "Swing"})
+    params = {"targets": [edit], "reversible": True}
+    bad(dispatch, "edit_arrangement_clips", params, "groove|reversible")
+    assert clip.name == "clip" and clip.groove is None
 
 
 def test_delete_and_duplicate_session_clips(env):

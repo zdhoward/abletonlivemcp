@@ -239,7 +239,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips\nrefuse on Live 12.2; delete with live_delete. reversible=True (MIDI clips; no looping, loop\nor markers) returns rollback.receipt for live_revert_arrangement_clips.",
+  "description": "Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips\nrefuse on Live 12.2. Assign groove={index, expect_name} from the Groove Pool.\nreversible=True (MIDI clips without looping, loop, markers or groove edits) returns\nrollback.receipt for live_revert_arrangement_clips.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {
@@ -263,8 +263,7 @@
          "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
          "type": "string"
         }
-       ],
-       "description": "Track index, \"return:N\" or \"master\""
+       ]
       }
      },
      "required": [
@@ -292,6 +291,9 @@
        "maximum": 1,
        "minimum": 0,
        "type": "number"
+      },
+      "groove": {
+       "$ref": "#/$defs/ClipGroove"
       },
       "launch_mode": {
        "enum": [
@@ -402,6 +404,24 @@
      },
      "required": [
       "clip"
+     ],
+     "type": "object"
+    },
+    "ClipGroove": {
+     "additionalProperties": false,
+     "properties": {
+      "expect_name": {
+       "maxLength": 256,
+       "type": "string"
+      },
+      "index": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "index",
+      "expect_name"
      ],
      "type": "object"
     }
@@ -520,7 +540,7 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
-  "description": "Arrangement clips per track (index = order by start), take lanes, cue points (index =\norder by time), song length and loop. 256 clip rows and 256 take lane rows per reply; a\npage also ends after about 4,096 clips and lanes scanned. With `tracks`, a longer read is\ncut (truncated). Without, it reads the whole Set in pages: when a reply has `cursor`, call\nagain with it (same other arguments) to continue exactly there, even inside a track (that\nrow says partial). A cursor is single use (10 min); one from a Set whose tracks changed, or\nwith other arguments, is refused. Group tracks: rows say group: true. A track or take lane\nover 256 clips, or a track over 16 take lanes (with take_lanes), refuses (beyond_scope).",
+  "description": "Arrangement clips and cues indexed by start, take lanes, song length and loop.\nDetailed clips include has_groove. For index/name use live_get_clips(detail=True).\nWith tracks check truncated. Otherwise follow cursor (single use, 10 min) with unchanged\narguments until absent, including partial tracks. Group rows have group=true.\nPages cap clips and lanes at 256 each or ~4096 scanned. Over 256 clips per track/lane\nor 16 requested take lanes per track refuses (beyond_scope).",
   "inputSchema": {
    "properties": {
     "cursor": {

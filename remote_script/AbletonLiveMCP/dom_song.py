@@ -33,12 +33,19 @@ def _get(obj, attribute, default=None):
         return default
 
 
-def read_grooves(song):
+def groove_entries(song):
     pool = _get(song, "groove_pool")
-    grooves = list(_get(pool, "grooves", ()) or ())[:GROOVE_LIMIT]
+    return list(_get(pool, "grooves", ()) or ())[:GROOVE_LIMIT]
+
+
+def read_grooves(song):
     return [
-        {"index": i, "name": _get(g, "name"), **{f: _get(g, f) for f in GROOVE_FIELDS}}
-        for i, g in enumerate(grooves)
+        {
+            "index": i, "name": _get(g, "name"),
+            "base": str(base) if (base := _get(g, "base")) is not None else None,
+            **{f: _get(g, f) for f in GROOVE_FIELDS},
+        }
+        for i, g in enumerate(groove_entries(song))
     ]
 
 

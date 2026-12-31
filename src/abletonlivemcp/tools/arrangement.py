@@ -32,7 +32,7 @@ from ..server import (
     planned,
     shape,
 )
-from .clips import fields
+from .clips import check_clip_grooves, fields
 
 Part = Literal["clips", "cues", "take_lanes"]
 CONCISE = ("arrangement", "name", "kind", "start", "end", "muted")
@@ -46,14 +46,12 @@ def live_get_arrangement(
     response_format: ResponseFormat = "concise",
     cursor: Annotated[str, Field(max_length=64)] | None = None,
 ) -> dict:
-    """Arrangement clips per track (index = order by start), take lanes, cue points (index =
-    order by time), song length and loop. 256 clip rows and 256 take lane rows per reply; a
-    page also ends after about 4,096 clips and lanes scanned. With `tracks`, a longer read is
-    cut (truncated). Without, it reads the whole Set in pages: when a reply has `cursor`, call
-    again with it (same other arguments) to continue exactly there, even inside a track (that
-    row says partial). A cursor is single use (10 min); one from a Set whose tracks changed, or
-    with other arguments, is refused. Group tracks: rows say group: true. A track or take lane
-    over 256 clips, or a track over 16 take lanes (with take_lanes), refuses (beyond_scope)."""
+    """Arrangement clips and cues indexed by start, take lanes, song length and loop.
+    Detailed clips include has_groove. For index/name use live_get_clips(detail=True).
+    With tracks check truncated. Otherwise follow cursor (single use, 10 min) with unchanged
+    arguments until absent, including partial tracks. Group rows have group=true.
+    Pages cap clips and lanes at 256 each or ~4096 scanned. Over 256 clips per track/lane
+    or 16 requested take lanes per track refuses (beyond_scope)."""
     params = {"include": include or ["clips", "cues"]}
     if tracks is not None:
         params["tracks"] = tracks
@@ -188,8 +186,10 @@ def live_revert_arrangement_clips(receipt: RollbackReceipt) -> dict:
 @_overwrite
 def live_edit_arrangement_clips(targets: list[ArrangementEdit], reversible: bool = False) -> dict:
     """Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips
-    refuse on Live 12.2; delete with live_delete. reversible=True (MIDI clips; no looping, loop
-    or markers) returns rollback.receipt for live_revert_arrangement_clips."""
+    refuse on Live 12.2. Assign groove={index, expect_name} from the Groove Pool.
+    reversible=True (MIDI clips without looping, loop, markers or groove edits) returns
+    rollback.receipt for live_revert_arrangement_clips."""
+    check_clip_grooves(targets)
     refs = issue_refs([{**clip_selector(t.clip), "expect_name": t.expect_name} for t in targets])
     items = [
         {"ref": r["ref"], "expect_name": r["expect_name"], **fields(t, ("clip",))}

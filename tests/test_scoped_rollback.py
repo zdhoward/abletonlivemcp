@@ -311,6 +311,20 @@ def _restore(live, receipt, **params):
     return live.dispatch(RESTORE, params)
 
 
+def test_switching_between_same_named_grooves_invalidates_edit_receipt(edited):
+    class Groove:
+        name = "Swing"
+
+    clip = edited.originals[0]
+    clip.groove = first = Groove()
+    receipt = _edit_clips(edited, (0, {"muted": True}))["rollback"]["receipt"]
+    assert edited.dispatch(PREVIEW, {"receipt": receipt})["revertible"]
+    clip.groove = Groove()
+    assert clip.groove is not first and clip.has_groove
+    assert _restore(edited, receipt)["code"] == "target_changed"
+    assert clip.muted
+
+
 def _sound(clip):
     """Every exposed note field except the id."""
     return sorted(tuple(v for k, v in vars(n).items() if k != "note_id") for n in clip.notes)

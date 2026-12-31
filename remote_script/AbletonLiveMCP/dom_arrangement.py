@@ -17,9 +17,12 @@ from .dom_clips import (
     MAX_NEW_LENGTH,
     apply_fields,
     audio_file,
+    clip_edit_pool,
     clip_row,
+    clip_writes,
     note_specs,
     validate_fields,
+    write_clip,
 )
 from .dom_common import (
     BATCH_LIMIT,
@@ -418,6 +421,7 @@ def edit_arrangement_clips(ctx, p, t):
     items, resolved = p.get("targets"), t["targets"]
     reversible = flag(p, "reversible", "params")
     touched = []  # snapshots of the clips whose write began
+    pool = clip_edit_pool(ctx, items, resolved)
 
     def validate(i, item):
         where = f"targets[{i}]"
@@ -430,7 +434,9 @@ def edit_arrangement_clips(ctx, p, t):
         if any(n[0] == "take_lane" for n in resolved[i].path):
             require(ctx, "arrangement.take_lanes")
         clip = resolved[i].obj
-        writes = validate_fields(clip, item, where)
+        if reversible and "groove" in item:
+            raise Invalid(f"{where}: groove assignment cannot be reversible (Live cannot clear it)")
+        writes = clip_writes(ctx, resolved[i], item, where, pool)
         if not writes:
             raise Invalid(f"{where}: nothing to set")
         before = arrangement_rollback.before_edit(resolved[i], where, item) if reversible else None
@@ -440,8 +446,7 @@ def edit_arrangement_clips(ctx, p, t):
         clip, writes, before = e
         if before is not None:
             touched.append(before)
-        apply_fields(clip, writes)
-        return clip_row(clip, detail=True)
+        return write_clip(clip, writes, pool)
 
     out = two_pass(items, validate, write)
     if reversible:

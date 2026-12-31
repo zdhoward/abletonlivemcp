@@ -143,13 +143,38 @@ also move the peak. Compare `matched_envelope_mae_db` (mean absolute difference 
 50 ms levels with a -100 dB floor), matched band deltas and gain. These measure the audio
 at the tap. They cannot identify the patch or verify the MIDI input.
 
+## Assign a clip groove
+
+Read `live_get_session(include=["groove"])` for the first 64 Groove Pool entries and
+`groove_amount` (1.0 means 100%). Check `clip.groove` in `live_hello`. Use the current
+zero-based index and exact entry name. For example, with a separate hats clip and
+a matching entry in the Set, pass these arguments to `live_set_clips`.
+
+```json
+{"targets":[{"clip":{"track":2,"arrangement":0},"expect_name":"Hats",
+             "groove":{"index":0,"expect_name":"Swing 16ths 54"}}]}
+```
+
+Use `scene` instead of `arrangement` for Session clips. The same field works in
+`live_edit_arrangement_clips`. Assignment affects the entire MIDI or already warped
+audio clip. It leaves note positions, groove settings and global amount unchanged.
+At zero global amount you won't hear the groove timing. Changing global amount or
+pool parameters with `live_set_session` can affect other clips.
+
+Check `live_get_clips(clips=[...], detail=True)` for `has_groove` and `groove` with
+its index and name. A null index means the assignment could not be matched to a
+listed entry. Reassign the previous entry to switch back. To clear a groove,
+select **None** in Live. Live 12.2 rejected clearing via the API. Groove assignment
+is separate from reversible MIDI edits and changing a groove invalidates earlier
+receipts for that clip. Use Live to load or extract new grooves.
+
 ## Keep edits recoverable
 
 For existing Arrangement MIDI clips, pass `reversible=true` to `live_edit_notes` or
 `live_edit_arrangement_clips`. Use `live_revert_arrangement_clips` with the returned
 `rollback.receipt` to restore the edit. Revert newest first. Restoring removed notes
 assigns new IDs and cannot restore MPE expression. Older receipts may then refuse.
-Loop, marker, take-lane, audio and Session edits do not support this mode.
+Loop, marker, groove, take-lane, audio and Session edits do not support this mode.
 
 For exposed parameter writes, pass the returned `rollback.receipt` as `restore` to
 `live_set_device_parameters` with the original track and path, omitting `settings`.

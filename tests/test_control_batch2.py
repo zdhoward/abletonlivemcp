@@ -261,9 +261,11 @@ def test_hello_reports_build_variant_and_capabilities(live):
 
 def test_get_session_sections(live):
     song, _a, d, _g = live
+    song.groove_pool.grooves[0].base = "sixteenth"
     out = d("get_session", {"include": ["loop", "groove", "link", "extras"]})
     assert out["loop"] == {"on": False, "start": 0.0, "length": 16.0}
     assert out["grooves"][0]["name"] == "Swing 16"
+    assert out["grooves"][0]["base"] == "sixteenth"
     assert out["link"] == {"link_enabled": False, "link_start_stop_sync": False}
     assert out["count_in_duration"] == 0 and "scale" not in out
 

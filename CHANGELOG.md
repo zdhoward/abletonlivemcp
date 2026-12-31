@@ -6,6 +6,8 @@ minor version once the first public release is tagged.
 
 ## [Unreleased]
 
+- Assign an existing Groove Pool entry to Session or Arrangement clips and read
+  back the assignment without committing the timing into MIDI notes.
 - Create native submixes from a seed group and plan inserts by engineering term.
 - Added optional Vital preset editing and stereo measurement through a Max for Live tap.
 

@@ -82,6 +82,32 @@ def test_set_clips_addresses_session_and_arrangement_clips(bridge):
     assert [t["kind"] for t in bridge.last()[1]["targets"]] == ["clip", "arr_clip"]
 
 
+@pytest.mark.parametrize(
+    ("tool", "method"),
+    [
+        (clips.live_set_clips, "set_clips"),
+        (arrangement.live_edit_arrangement_clips, "edit_arrangement_clips"),
+    ],
+)
+def test_clip_groove_forwarding_and_older_script_guard(bridge, tool, method):
+    groove = {"index": 0, "expect_name": "Swing"}
+    target = {"clip": {"track": 2, "arrangement": 1}, "name": "Hats", "groove": groove}
+    with pytest.raises(server.ToolFailure, match="clip.groove"):
+        call(tool, targets=[target])
+    assert [m for m, _ in bridge.calls] == ["hello"]
+    bridge.replies["hello"] = {"capability_report": {"clip.groove": {"state": "unverified"}}}
+    call(tool, targets=[target])
+    assert bridge.last()[0] == method
+    assert bridge.last()[1]["targets"][0]["groove"] == groove
+
+
+@pytest.mark.parametrize("groove", [{"index": 0}, {"index": True, "expect_name": "Swing"}, "Swing"])
+def test_clip_groove_requires_a_guarded_pool_index(groove):
+    with pytest.raises(ValueError):
+        target = {"clip": {"track": 0, "scene": 2}, "groove": groove}
+        call_args(clips.live_set_clips, targets=[target])
+
+
 def test_edit_notes_forwards_every_edit_kind(bridge):
     call(
         notes.live_edit_notes,
