@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from .. import engineering, server
 from ..errors import Invalid
@@ -126,20 +126,40 @@ def live_transport(action: TransportAction, beats: float | None = None) -> dict:
     return {**reply, "settled": {k: state.get(k) for k in keys}}
 
 
+MAX_METER_TRACKS = 15  # the bridge meters 16, and Main always takes one
+MAX_METER_SECONDS = 30.0
+
+
+def _without_main(tracks):
+    """Main is always metered, so naming it must not use up a place."""
+    return [t for t in tracks if t != "master"] if isinstance(tracks, list) else tracks
+
+
 @_control
 def live_meter_range(
     start: Annotated[float, Field(ge=0)],
     end: Annotated[float, Field(gt=0)],
-    tracks: Annotated[list[TrackSel], Field(max_length=16)] | None = None,
+    tracks: Annotated[
+        list[TrackSel], Field(max_length=MAX_METER_TRACKS), BeforeValidator(_without_main)
+    ]
+    | None = None,
     min_samples: Annotated[int, Field(ge=2, le=100)] = 5,
 ) -> dict:
-    """Play beats start..end once (<= 30 s, audible) and sample the output meters of `tracks`
-    together, Main always included (16 at most). Needs a stopped transport, no recording.
+    """Play beats start..end once (<= 30 s, so at most BPM / 2 beats; audible) and sample the
+    output meters of up to 15 `tracks` plus Main together. Needs a stopped transport, no recording.
     Returns an operation: poll live_get_operation. ready = result.measurement; failed =
     result.rejected (wrong start, user change, too few samples). Restores playhead, launch point
     and loop. Samples Live's 0..1 meter positions at ~10 Hz, not dB."""
+    session = _call("session_info")
+    tempo = session["tempo"]
+    seconds = (end - start) * 60.0 / tempo
+    if seconds > MAX_METER_SECONDS:
+        raise Invalid(
+            f"the range is {seconds:.1f} s at {tempo:g} BPM; at most {MAX_METER_SECONDS:g} s, "
+            f"which is {int(tempo * MAX_METER_SECONDS / 60)} whole beats at this tempo"
+        )
     params = {"start": start, "end": end, "tracks": tracks or [], "min_samples": min_samples}
-    return _call("meter_range", {**params, "generation": _generation()})
+    return _call("meter_range", {**params, "generation": session["generation"]})
 
 
 @_control

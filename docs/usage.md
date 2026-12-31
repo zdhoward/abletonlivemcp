@@ -115,8 +115,9 @@ See [permissions](permissions.md) for privacy and access details.
 ### Meters, loopback and existing audio
 
 With playback stopped, call `live_meter_range(start=32, end=48, tracks=[2, 4])` using
-zero-based beats. This starts audible playback. Poll `live_get_operation` and use the
-measurement only when ready. Check the reported coverage and restoration. Meter positions
+zero-based beats. This starts audible playback. One call takes up to 15 tracks plus Main,
+which is always included, and up to 30 seconds. In beats that is half the tempo, such as
+60 beats at 120 BPM. Poll `live_get_operation` and use the measurement only when ready. Check the reported coverage and restoration. Meter positions
 are sampled about ten times per second and can miss transients.
 
 For waveform measurements, install the audio extra with `pip install -e ".[audio]"` from

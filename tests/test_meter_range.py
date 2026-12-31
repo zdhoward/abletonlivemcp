@@ -6,6 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError, validate_call
+
+from abletonlivemcp.errors import Invalid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "remote_script"))
 
@@ -541,19 +544,55 @@ def test_session_fields_that_leave_playback_alone_still_write_while_measuring(ri
     assert rig.run()["state"] == "ready"
 
 
-def test_host_tool_sends_the_range_and_generation(monkeypatch):
+def host_tool(monkeypatch, tempo=120.0):
+    """``live_meter_range`` as a client reaches it, arguments validated, with the calls it sends."""
     from abletonlivemcp.tools import session
 
     sent = []
-    monkeypatch.setattr(session, "_generation", lambda: 7)
-    monkeypatch.setattr(session, "_call", lambda m, p=None: sent.append((m, p)) or {})
-    session.live_meter_range.__wrapped__(100, 104, [0, "master"])
+
+    def call(method, params=None):
+        sent.append((method, params))
+        return {"generation": 7, "tempo": tempo} if method == "session_info" else {}
+
+    monkeypatch.setattr(session, "_call", call)
+    return validate_call(session.live_meter_range.__wrapped__), sent
+
+
+def test_host_tool_sends_the_range_and_generation(monkeypatch):
+    meter, sent = host_tool(monkeypatch)
+    meter(100, 104, [0, "master"])
     assert sent == [
+        ("session_info", None),
         (
             "meter_range",
-            {"start": 100, "end": 104, "tracks": [0, "master"], "min_samples": 5, "generation": 7},
-        )
+            {"start": 100, "end": 104, "tracks": [0], "min_samples": 5, "generation": 7},
+        ),
     ]
+
+
+def test_host_limits_match_the_bridge():
+    from abletonlivemcp.tools import session
+
+    assert session.MAX_METER_TRACKS + 1 == dom_meter.MAX_TRACKS
+    assert session.MAX_METER_SECONDS == dom_meter.MAX_SECONDS
+
+
+def test_host_refuses_a_sixteenth_track_before_calling_live(monkeypatch):
+    meter, sent = host_tool(monkeypatch)
+    with pytest.raises(ValidationError, match="at most 15 items"):
+        meter(100, 104, list(range(16)))
+    assert sent == []
+    meter(100, 104, [*range(15), "master"])  # Main does not use up a place
+    assert sent[-1][1]["tracks"] == list(range(15))
+
+
+def test_host_refuses_a_long_range_without_sending_it(monkeypatch):
+    meter, sent = host_tool(monkeypatch, tempo=136.0)
+    with pytest.raises(Invalid, match="30.4 s at 136 BPM.*68 whole beats"):
+        meter(100, 169)
+    assert [method for method, _p in sent] == ["session_info"]
+    meter(100, 168)  # exactly 30 s
+    assert sent[-1][0] == "meter_range"
 
 
 def launch_state(snap):
