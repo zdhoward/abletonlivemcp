@@ -45,7 +45,7 @@ CAPABILITIES = {
         SUPPORTED, "P-19 Basic 12.2, 2026-11-11: delete read back"
     ),
     "arrangement.duplicate": (
-        DISABLED, "not built: crash risk on Live 12.2; P-19 ran it on 12.4.17 without a crash"
+        DISABLED, "live_duplicate copies Session clips only; use live_copy_arrangement"
     ),
     "arrangement.from_session": (
         SUPPORTED, "P-19 Basic 12.2, 2026-11-11: Session copy only; no crash"
@@ -549,7 +549,7 @@ def duplicate_clips(ctx, p, t):
     (``{track, scene}``) when given, else into the next empty slot below it on its track.
     Nothing is overwritten and no scene is created: every destination is resolved and checked
     (a regular track that takes this clip's kind, an empty slot no other item of the batch
-    claims) before the first write. Arrangement duplication is not built (P-19)."""
+    claims) before the first write. Arrangement clips have live_copy_arrangement."""
     items, resolved = p.get("targets"), t["targets"]
     taken = []  # slots promised to items of this batch
 

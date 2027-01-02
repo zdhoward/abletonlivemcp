@@ -2,7 +2,7 @@
   {
     "id": "compose-notes",
     "phase": "musical_edits",
-    "needs": ["clips-create-set-get"],
+    "needs": ["notes-read-edit"],
     "tools": ["live_compose_notes", "live_transform_notes", "live_analyze_harmony"],
     "steps": [
       {"tool": "live_compose_notes",
