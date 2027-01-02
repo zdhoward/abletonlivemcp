@@ -514,7 +514,42 @@ class MixWorkflow(TypedDict):
     next: list[Row]
 
 
+@open_output
+class ComposedNotes(TypedDict):
+    kind: str
+    note_count: int
+    length: float
+    notes: NotRequired[list[Row]]
+    lines: NotRequired[list[str]]
+
+
+@open_output
+class TransformPreview(TypedDict):
+    preview: Literal[True]
+    before: Row
+    after: Row
+    changes: dict[str, int]
+    samples: list[Row]
+    can_apply: bool
+    blocked: str | None
+    warnings: list[str]
+
+
+@open_output
+class Harmony(TypedDict):
+    clips: list[Row]
+    range: list[float]
+    key: Row
+    chords: list[Row]
+    outside_key: Row
+    clashes: Row
+    registers: Row
+
+
 TOOL_OUTPUTS: dict[str, type] = {
+    "live_compose_notes": ComposedNotes,
+    "live_transform_notes": WriteReceipt | TransformPreview,
+    "live_analyze_harmony": _untrusted("HarmonyReply", Harmony),
     "live_create_group": _untrusted("GroupCreateReply", WriteReceipt),
     "live_get_vital_preset": _untrusted("VitalReply", VitalPreset),
     "live_write_vital_preset": VitalWrite,

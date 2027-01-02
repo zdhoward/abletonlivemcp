@@ -13,6 +13,7 @@ from . import (  # noqa: F401 - imported for their registrations
     browser,
     chain,
     clips,
+    compose,
     devices,
     devices_advanced,
     drums,

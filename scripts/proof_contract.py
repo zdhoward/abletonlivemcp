@@ -1,7 +1,7 @@
 """The frozen v2 tool surface and Live scenario proof metadata.
 
 ``FINAL_SURFACE`` maps each tool module (``tools/<module>.py``) to the exact tool names it
-registers: 32 core + 35 additional = 67. The toolset of a module follows the T-002
+registers: 32 core + 38 additional = 70. The toolset of a module follows the T-002
 rule in ``server.toolset_of`` (core domains -> ``core``; else the module name with ``_`` -> ``-``).
 ``LEGACY_TOOLS`` are the pre-v2 names still registered until their batch replaces them; a batch
 removes a legacy name by no longer registering it (this file needs no edit for that).
@@ -75,6 +75,7 @@ FINAL_SURFACE: dict[str, tuple[str, ...]] = {
     "files": ("live_import_midi", "live_export_midi"),
     "monitoring": ("live_check_confirmation", "live_analyze_audio", "live_analyze_section"),
     "synth": ("live_get_vital_preset", "live_write_vital_preset"),
+    "compose": ("live_compose_notes", "live_transform_notes", "live_analyze_harmony"),
     "workflows": ("live_plan_mix",),
     # compatibility toolsets with no standalone tools (song extras live in session get/set)
     "song": (),
@@ -87,14 +88,14 @@ OWNER: dict[str, int] = {
     "clips": 3, "notes": 3, "arrangement": 3, "automation": 3, "editing": 3, "files": 3,
     "devices": 4, "browser": 4, "chain": 4, "drums": 4, "racks": 4, "devices_advanced": 4,
     "als": 5, "organize": 5, "library": 5,
-    "experimental": 1, "monitoring": 2, "synth": 4, "workflows": 4,
+    "experimental": 1, "monitoring": 2, "synth": 4, "workflows": 4, "compose": 3,
 }  # fmt: skip
 
 # Pre-v2 names (module -> names) that stay registered until the owning batch replaces them.
 LEGACY_TOOLS: dict[str, tuple[str, ...]] = {}  # every batch has landed; none remain
 
 CORE_LIMIT = 32
-ALL_LIMIT = 67
+ALL_LIMIT = 70
 # Typed response contracts add ~23 KB of useful structure. Track input cost separately
 # so output coverage cannot silently pay for an increasingly complex request surface.
 CORE_INPUT_BYTES = 30_000
