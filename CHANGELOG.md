@@ -24,6 +24,8 @@ Reinstall the Remote Script and restart Live for these.
   Drift and Hybrid Reverb settings and modulation.
 - Calls to Live take about 0.1 seconds instead of 2. The script now answers its socket from
   Live's own display update.
+- `"confirm_deletes": "chat"` in `bridge.json` turns the delete form off. The assistant asks in
+  the chat instead.
 - `live_delete` no longer asks when every target is a MIDI clip or device-free track that the
   server made and nobody has changed. It still needs the `delete` permission.
 - `live_meter_range` takes up to 24 `sections` in one call, returns peak and mean with

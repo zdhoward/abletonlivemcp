@@ -382,11 +382,11 @@ def test_client_supplied_names_are_bounded_before_they_are_echoed():
 # ---- a revert's permissions follow the receipt kind the bridge reports --------------------------
 
 
-def _revert(monkeypatch, mode, kind, allowed, during=None):
+def _revert(monkeypatch, mode, kind, allowed, during=None, extra=None):
     """The real revert tool over a fake bridge; ``allowed`` is the config's permission list."""
     from abletonlivemcp.tools import arrangement
 
-    config = {"read_only": False, "permissions": list(allowed)}
+    config = {"read_only": False, "permissions": list(allowed), **(extra or {})}
     writes, asked = [], []
     row = {"index": 0, "state": "unchanged", "track": 0, "notes": 1, "name": "A"}
     row.update(start=0.0, end=4.0, restores={"fields": {}, "notes": 1, "recreated_notes": 0})
@@ -421,6 +421,16 @@ def test_restoring_an_edit_needs_edit_only(mode, monkeypatch):
     result, writes, asked = _revert(monkeypatch, mode, "edited", ["edit"])
     assert not result.is_error, _text(result)
     assert writes == ["restore_edited_arrangement_clips"] and "restores exactly" in asked[0]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_chat_deletes_show_no_form_and_still_need_the_permission(mode, monkeypatch):
+    chat = {"confirm_deletes": "chat"}
+    result, writes, asked = _revert(monkeypatch, mode, "created", ["edit", "delete"], extra=chat)
+    assert not result.is_error, _text(result)
+    assert writes == ["delete_created_arrangement_clips"] and asked == []
+    result, writes, asked = _revert(monkeypatch, mode, "created", ["edit"], extra=chat)
+    assert result.is_error and "permission_denied" in _text(result) and writes == [] == asked
 
 
 @pytest.mark.parametrize("mode", MODES)

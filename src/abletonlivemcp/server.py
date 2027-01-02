@@ -60,10 +60,28 @@ from .permissions import (
     REVERT,
     allowed_permissions,
     deletes,
+    deletes_by_chat,
     required_permissions,
 )
 
-mcp = MCPServer("abletonlivemcp", instructions=engineering.GUIDE)
+# What the assistant is told when the owner turned the delete form off.
+CHAT_DELETES = (
+    "\nDeletes show no form here; the person decides in the chat. Before a call that deletes or "
+    "replaces, name exactly what goes, ask them to save the Set if it has unsaved work, and wait "
+    "for a yes. A delete they already asked for or approved needs no second question."
+)
+
+
+def _deletes_by_chat() -> bool:
+    try:
+        return deletes_by_chat(load_config())
+    except ConfigError:
+        return False
+
+
+mcp = MCPServer(
+    "abletonlivemcp", instructions=engineering.GUIDE + (CHAT_DELETES if _deletes_by_chat() else "")
+)
 _bridge = BridgeClient()
 _plans = chain.PlanStore()
 _mutation_lock = threading.Lock()
@@ -593,6 +611,8 @@ def _confirmation_resolver(name: str, params: list[inspect.Parameter], plan_reso
             )
         if name in DELETING and not deletes(name, kwargs):
             return None
+        if isinstance(asking, Asking) and asking.by_chat:
+            return None
         if isinstance(approval, Approval) and approval.plan.own:
             return None
         if isinstance(approval, Approval):  # the text rendered once for the held plan
@@ -620,10 +640,11 @@ def _plan_resolver(name: str, params: list[inspect.Parameter]):
             except ToolError:  # refused on a resume: the approval already shown is not kept
                 _take_approval(_shown_approval(ctx, name, kwargs))
                 raise
-        unavailable = _confirmation_unavailable(ctx)
+        by_chat = name != "live_check_confirmation" and _deletes_by_chat()
+        unavailable = not by_chat and _confirmation_unavailable(ctx)
         if unavailable and name not in MAY_OWN:
             raise _no_form(name)
-        asking = Asking(None, _client_label(ctx), bool(ctx.request_state))
+        asking = Asking(None, _client_label(ctx), bool(ctx.request_state), by_chat=by_chat)
         if name not in PLANS:
             return asking
         # bind the question to the objects it names: those already shown, or read now in Live
@@ -700,6 +721,7 @@ class Asking:
     client: str
     resumed: bool  # an input-required resume: the question was asked in an earlier request
     asked_at: float | None = None
+    by_chat: bool = False  # the owner's config turned the form off: nothing is asked here
 
 
 def _clean(text) -> str:
@@ -770,7 +792,8 @@ def _guard(fn, annotations: ToolAnnotations, mutation: bool):
                 if approval is not None:  # the confirmed plan decides a revert's permissions
                     action = approval.plan.action
                 if always or deletes(fn.__name__, kwargs):
-                    if approval is None or not approval.plan.own:
+                    by_chat = isinstance(asking, Asking) and asking.by_chat
+                    if not by_chat and (approval is None or not approval.plan.own):
                         _check_confirmed(fn.__name__, outcome, asking, approval)
                     if fn.__name__ in PLANS:
                         if approval is None:

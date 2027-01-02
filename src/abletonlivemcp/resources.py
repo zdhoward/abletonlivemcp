@@ -42,7 +42,8 @@ SAFETY = """\
 - Pass expect_name (the object's exact current name) on every write that targets existing
   objects; a mismatch is refused before anything changes.
 - Destructive tools (live_delete, ...) ask the human to confirm every target; never try to
-  pre-answer that. Without a form-elicitation client they refuse.
+  pre-answer that. Without a form-elicitation client they refuse. If the owner's config has
+  "confirm_deletes": "chat", there is no form: get a yes in the chat first.
 - Most writes are one undo step (live_undo steps back; such replies say `undo_steps`). These can
   take several and make no undo claim: live_set_labels, live_build_chain, a live_delete or
   live_duplicate mixing kinds (one bridge call per kind) and live_set_cue_points (an operation).

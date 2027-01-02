@@ -211,7 +211,9 @@ finish. New configs allow `transport` and `edit`; other permissions are opt-in.
 Ordinary edits do not ask for confirmation. Deletion needs the `delete` permission and a
 client with form elicitation, except that
 [unchanged objects the server made](permissions.md#what-is-deleted-without-asking) need no
-form. See [local permissions](permissions.md). After an unknown write
+form. If your client never shows it,
+[approve deletes in the chat](permissions.md#ask-in-the-chat-instead-of-a-form).
+See [local permissions](permissions.md). After an unknown write
 outcome, read the state before trying another edit.
 
 ## Upgrades

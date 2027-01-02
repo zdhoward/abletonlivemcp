@@ -18,6 +18,11 @@ def allowed_permissions(config: dict) -> frozenset[str]:
     return frozenset(value)
 
 
+def deletes_by_chat(config: dict) -> bool:
+    """True when the owner turned the delete form off: the assistant asks in the chat instead."""
+    return config.get("confirm_deletes") == "chat"
+
+
 def _field(item, name):
     return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
 

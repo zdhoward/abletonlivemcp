@@ -52,6 +52,20 @@ is open, the call refuses (`stale_target`, `target_changed`) and nothing is dele
 acceptance that does not match a question shown for these same arguments refuses
 `confirmation_stale`.
 
+### Ask in the chat instead of a form
+
+Some clients never show the form, so every delete fails. To approve deletes in the chat, add this
+to your private `bridge.json` and start a new client session:
+
+```json
+"confirm_deletes": "chat"
+```
+
+The server then tells the assistant to name what goes and wait for your yes. Nothing enforces
+that: an assistant that skips the question can delete. Save your Set first. The `delete` permission
+is still required, and the call still refuses if the objects changed after it read them.
+`live_check_confirmation` keeps showing the form. Any other value keeps the form on.
+
 ### What is deleted without asking
 
 `live_delete` skips the form when every target is a MIDI clip or a track without devices that
