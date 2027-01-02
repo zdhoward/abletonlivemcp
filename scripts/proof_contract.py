@@ -55,7 +55,7 @@ FINAL_SURFACE: dict[str, tuple[str, ...]] = {
     "racks": ("live_get_rack", "live_set_rack"),
     "organize": ("live_get_labels", "live_set_labels"),
     "als": ("live_scan_projects", "live_usage_report"),
-    "library": ("live_knowledge",),
+    "library": ("live_knowledge", "live_find_samples"),
     "arrangement": (
         "live_get_arrangement",
         "live_set_cue_points",
@@ -73,7 +73,13 @@ FINAL_SURFACE: dict[str, tuple[str, ...]] = {
     "view": ("live_view",),
     "devices_advanced": ("live_get_device_extras", "live_set_device_extras"),
     "files": ("live_import_midi", "live_export_midi"),
-    "monitoring": ("live_check_confirmation", "live_analyze_audio", "live_analyze_section"),
+    "monitoring": (
+        "live_check_confirmation",
+        "live_analyze_audio",
+        "live_analyze_section",
+        "live_compare_audio",
+        "live_check_audio",
+    ),
     "synth": (
         "live_get_vital_preset", "live_write_vital_preset", "live_find_serum_presets",
         "live_get_serum_preset", "live_write_serum_preset",

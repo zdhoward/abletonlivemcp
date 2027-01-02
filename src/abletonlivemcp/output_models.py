@@ -559,10 +559,42 @@ class Harmony(TypedDict):
     registers: Row
 
 
+@open_output
+class AudioComparison(TypedDict):
+    file: Row
+    reference: Row
+    difference: Row
+    alignment: Row
+
+
+@open_output
+class AudioCheck(TypedDict):
+    mode: Literal["check", "masking"]
+    file: NotRequired[Row]
+    problems: NotRequired[list[Row]]
+    key: NotRequired[Row | None]
+    tempo: NotRequired[Row | None]
+    stems: NotRequired[list[Row]]
+    pairs: NotRequired[list[Row]]
+    clashes: NotRequired[list[Row]]
+
+
+@open_output
+class SampleSearch(TypedDict):
+    searched: int
+    matches: int
+    samples: NotRequired[list[Row]]
+    duplicates: NotRequired[list[Row]]
+    complete: bool
+
+
 TOOL_OUTPUTS: dict[str, type] = {
     "live_compose_notes": ComposedNotes,
     "live_transform_notes": WriteReceipt | TransformPreview,
     "live_analyze_harmony": _untrusted("HarmonyReply", Harmony),
+    "live_compare_audio": _untrusted("AudioComparisonReply", AudioComparison),
+    "live_check_audio": _untrusted("AudioCheckReply", AudioCheck),
+    "live_find_samples": _untrusted("SampleSearchReply", SampleSearch),
     "live_create_group": _untrusted("GroupCreateReply", WriteReceipt),
     "live_get_vital_preset": _untrusted("VitalReply", VitalPreset),
     "live_write_vital_preset": VitalWrite,

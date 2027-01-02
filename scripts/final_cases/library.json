@@ -15,6 +15,14 @@
     ]
   },
   {
+    "id": "library-samples-refused",
+    "phase": "offline_mcp",
+    "tools": ["live_find_samples"],
+    "steps": [
+      {"tool": "live_find_samples", "args": {"bpm": [180, 170]}, "expect": "refused:invalid_request"}
+    ]
+  },
+  {
     "id": "als-path-escape-refused",
     "phase": "offline_mcp",
     "tools": ["live_scan_projects"],

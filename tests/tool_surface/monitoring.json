@@ -175,6 +175,133 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
+  "description": "Check WAV/FLAC in AUDIO_ROOTS, whole or a window in seconds. One file: problems (clipping,\nDC, silence, phase, wide sub, tonal balance), loudness, key and tempo estimates with a\nrunner-up. 2-12 stems exported from the same start: which pairs share main frequency bands,\nand when. Thresholds are rules of thumb; a clash is an energy overlap, not proof of a fault.",
+  "inputSchema": {
+   "properties": {
+    "end": {
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "number"
+    },
+    "files": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 12,
+     "minItems": 1,
+     "type": "array"
+    },
+    "start": {
+     "default": 0,
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "files"
+   ],
+   "type": "object"
+  },
+  "name": "live_check_audio",
+  "outputSchema": {
+   "$defs": {
+    "AudioCheck": {
+     "additionalProperties": true,
+     "properties": {
+      "clashes": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "file": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "key": {
+       "anyOf": [
+        {
+         "additionalProperties": true,
+         "type": "object"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "mode": {
+       "enum": [
+        "check",
+        "masking"
+       ],
+       "type": "string"
+      },
+      "pairs": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "problems": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "stems": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "tempo": {
+       "anyOf": [
+        {
+         "additionalProperties": true,
+         "type": "object"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "mode"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/AudioCheck"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Check audio"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
   "description": "Test the client's Apply form without touching Live or authorizing another call.",
   "inputSchema": {
    "properties": {},
@@ -198,5 +325,100 @@
    "type": "object"
   },
   "title": "Check confirmation"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Compare two WAV/FLAC files in AUDIO_ROOTS, whole or a window in seconds (20 min max each).\n`difference` is file minus reference after matching loudness: bands, stereo side share, crest,\nloudness range, mono loss. `alignment` finds the offset within 5 s and the polarity (positive:\nthe file is later); offset null means unrelated audio. Compare like sections.",
+  "inputSchema": {
+   "properties": {
+    "end": {
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "number"
+    },
+    "file": {
+     "type": "string"
+    },
+    "reference": {
+     "type": "string"
+    },
+    "reference_end": {
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "number"
+    },
+    "reference_start": {
+     "default": 0,
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "number"
+    },
+    "start": {
+     "default": 0,
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "file",
+    "reference"
+   ],
+   "type": "object"
+  },
+  "name": "live_compare_audio",
+  "outputSchema": {
+   "$defs": {
+    "AudioComparison": {
+     "additionalProperties": true,
+     "properties": {
+      "alignment": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "difference": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "file": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "reference": {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     },
+     "required": [
+      "file",
+      "reference",
+      "difference",
+      "alignment"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/AudioComparison"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Compare audio"
  }
 ]

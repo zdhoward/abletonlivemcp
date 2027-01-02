@@ -28,5 +28,17 @@
       {"tool": "live_analyze_section", "args": {"start": 0, "end": 4},
        "expect": "refused:invalid_request", "expect_message": "Set ABLETONLIVEMCP_MAX_TAP=1"}
     ]
+  },
+  {
+    "id": "monitoring-file-tools-confined",
+    "phase": "offline_mcp",
+    "tools": ["live_compare_audio", "live_check_audio"],
+    "steps": [
+      {"tool": "live_compare_audio",
+       "args": {"file": "C:\\Windows\\Media\\almcp-a.wav", "reference": "C:\\Windows\\Media\\almcp-b.wav"},
+       "expect": "refused:invalid_request", "expect_message": "outside the allowed roots"},
+      {"tool": "live_check_audio", "args": {"files": ["C:\\Windows\\Media\\almcp-a.wav"]},
+       "expect": "refused:invalid_request", "expect_message": "outside the allowed roots"}
+    ]
   }
 ]
