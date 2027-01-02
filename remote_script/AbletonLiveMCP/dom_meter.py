@@ -146,7 +146,11 @@ def _summary(tracks, samples, start, end, timeline):
 
 
 class _Run:
-    """The tick-driven state of one measurement (phases: seek, start, sample, restore)."""
+    """The tick-driven state of one measurement (phases: seek, start, sample, restore).
+    ``dom_autorecord`` plays its range with the same run and replaces ``take`` and
+    ``finish``."""
+
+    METHOD = "meter_range"
 
     def __init__(self, ctx, params, tracks, start, end, seconds, min_samples):
         song = ctx.song
@@ -188,16 +192,20 @@ class _Run:
         except Refused as exc:  # the write policy changed since the call
             return self.reject(f"refused:{exc.code}", exc.message)
         except Exception as exc:  # noqa: BLE001 - reject and still restore over several ticks
-            log_failure("meter_range", exc)
+            log_failure(self.METHOD, exc)
             return self.reject("read_failed", f"Live refused a step ({type(exc).__name__})")
 
+    def recording(self):
+        """The record switches that are on and not ours."""
+        return _recording(self.ctx.song)
+
     def policy(self):
-        self.ctx.safety.check_policy("meter_range", self.params)
+        self.ctx.safety.check_policy(self.METHOD, self.params)
 
     def intruded(self):
         """A recording or loop change that is not ours: rejects, else None."""
         song = self.ctx.song
-        active = _recording(song)
+        active = self.recording()
         if active:
             self.keep_transport = self.keep_playhead = True
             return self.reject("recording_started", f"{active[0]} was turned on")
@@ -210,7 +218,7 @@ class _Run:
         if song.is_playing:
             self.keep_transport = self.keep_playhead = True
             return self.reject("transport_started", "playback was started by someone else")
-        if _recording(song):
+        if self.recording():
             return self.intruded()
         if not self.moved:
             self.policy()
@@ -319,6 +327,9 @@ class _Run:
             return self.finish()
         if self.late():
             return self.reject("timeout", f"playback only reached beat {at:g} in time")
+        return self.take(at)
+
+    def take(self, at):
         values = [(_level(t, "left"), _level(t, "right")) for _s, t in self.tracks]
         self.samples.append((at, values))
         return None
@@ -367,7 +378,7 @@ class _Run:
         """Stop playback this call started and turn the loop back on; the failed steps."""
         song, errors = self.ctx.song, []
         try:
-            if _recording(song):
+            if self.recording():
                 self.keep_transport = self.keep_playhead = True
             if self.started and not self.keep_transport and song.is_playing:
                 song.stop_playing()
@@ -427,7 +438,7 @@ class _Run:
         song = self.ctx.song
         playing, at = bool(song.is_playing), float(song.current_song_time)
         # Someone else's start, or a recording they armed.
-        if (playing and (self.stopped or not self.started)) or _recording(song):
+        if (playing and (self.stopped or not self.started)) or self.recording():
             self.keep_transport = self.keep_playhead = True
         stopping = self.started and not self.stopped  # up to the first look that sees the stop
         self.stopped = self.stopped or not playing
@@ -461,7 +472,7 @@ class _Run:
                 return None
             return self.report()
         except Exception as exc:  # noqa: BLE001 - keep trying until the restore deadline
-            log_failure("meter_range restore", exc)
+            log_failure(self.METHOD + " restore", exc)
             if not self.late():
                 return None
             self.errors.append({"step": "readback", "error": type(exc).__name__})

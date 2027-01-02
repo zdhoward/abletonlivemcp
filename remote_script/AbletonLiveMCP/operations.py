@@ -161,7 +161,7 @@ class Task:
 MAX_TASK_TIMEOUT = 10.0
 MAX_POLL_IDS = 16
 # They own the playhead while they run.
-TRANSPORT_TASKS = ("meter_range", "cue_points", "record:")
+TRANSPORT_TASKS = ("meter_range", "record_automation", "cue_points", "record:")
 
 
 class Operations:
@@ -244,7 +244,7 @@ class Operations:
         """Record a step task (cue protocol etc.); returns its snapshot. Refused when the ring is
         full of unresolved records. ``finalize``, ``hold`` and ``controls``: see the module
         docstring.
-        ``limit``: the timeout's cap; only a task that plays a range raises it (dom_meter)."""
+        ``limit``: the timeout's cap; only a task that plays a range raises it."""
         if not isinstance(kind, str) or not kind or not callable(step):
             raise ValueError("internal: a task needs a kind and a step callable")
         for old_id in [i for i, o in self._ring.items() if o.state in (READY, FAILED)]:

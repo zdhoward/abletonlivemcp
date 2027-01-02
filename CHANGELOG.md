@@ -17,7 +17,9 @@ Reinstall the Remote Script and restart Live for these.
   are now opt-in with `timeline=true`.
 - `live_hello` lists only the actions that refuse, plus counts. `detail=true` returns the whole
   capability report.
-- A refused Arrangement envelope write explains the route through a Session clip.
+- `live_record_automation` writes volume, pan, send and device automation over clips that are
+  already in the Arrangement. It plays the range once and records the moves.
+- A refused Arrangement envelope write names `live_record_automation`.
 - A browser path that does not exist lists the names at that level and any near match.
 - `scripts/mcp_call.py` calls the tools from a shell or another script.
 

@@ -15,7 +15,7 @@ Set-label persistence after save/reopen remains experimental.
 
 ## Toolsets
 
-A default install enables 39 tools: `core` (32), `automation` (2) and `arrangement` (5).
+A default install enables 40 tools: `core` (32), `automation` (3) and `arrangement` (5).
 Those toolsets stay enabled. To add others, set `ABLETONLIVEMCP_TOOLSETS` in the MCP
 server's environment. Add this field alongside `command` and `args` in your client config:
 
@@ -25,7 +25,7 @@ server's environment. Add this field alongside `command` and `args` in your clie
 
 Other opt-ins are `organize`, `als`, `library`, `recording`, `editing`, `song`, `view`,
 `devices-advanced`, `monitoring`, `workflows`, `synth` and `files`.
-`all` selects every non-experimental toolset (66 tools).
+`all` selects every non-experimental toolset (67 tools).
 You can instead add `"toolsets": "drums,racks"` to your existing private bridge config.
 The environment takes precedence. Both are read when the server starts; open a new
 client session so the client refreshes its tool list. Unknown toolset names stop startup.
@@ -247,12 +247,24 @@ Automation accepts `points: [{"time":0,"value":0},{"time":16,"value":1}]` (two o
 points, linear segments; requires `clear:true` and spans the whole clip) or `steps`.
 Shape curves in Live.
 
-Live gives scripts no envelope on an Arrangement clip, so this Session route is the way to
-write track automation such as volume moves. To automate a part that is already on the
-timeline, create a Session clip with the same notes and the envelope, then place it over the
-old clip with `replace: true`, which asks for confirmation. Notes copied this way lose MPE
-expression, so keep the original when it has any. Arrangement clip move, split and take-lane
-edits are unavailable.
+Live gives scripts no envelope on an Arrangement clip. To automate a part that is already on
+the timeline, such as a volume move in one section, call `live_record_automation`. It plays
+the range once and records the moves as track automation. The clips stay as they are:
+
+```json
+{"start":32,"end":64,"targets":[{"track":7,"parameter":{"mixer":"volume"},"points":[{"time":32,"value":0.72}]}]}
+```
+
+Each point's value holds until the next one, or glides there with `"ramp": true`. At `end` the
+parameter returns to what it was. Stop playback and disarm every track first. One call covers
+up to 30 seconds, and a step can land up to about 0.1 seconds early. Afterwards, move the
+playhead into the range and read the parameter to check it.
+
+Some controllers arm the selected track by themselves, and Live would then record a clip over
+the part. The call selects Main while it records and gives the selection back at the end. Leave
+the tracks alone until it finishes: a track that becomes armed ends the take.
+
+Arrangement clip move, split and take-lane edits are unavailable.
 
 From a source checkout with the package installed, run the
 [filter sweep example](../examples/filter_sweep_buildup.py):

@@ -80,6 +80,7 @@ from types import SimpleNamespace
 from . import (
     dom_arrangement,
     dom_automation,
+    dom_autorecord,
     dom_browser,
     dom_clips,
     dom_common,
@@ -132,6 +133,7 @@ DOMAINS = (
     dom_racks,
     dom_arrangement,
     dom_automation,
+    dom_autorecord,
     dom_recording,
     dom_editing,
     dom_song,
@@ -337,6 +339,8 @@ def method_permissions(method, params=None):
         "view", "select",
     }:
         return frozenset({"transport"})
+    if method == "record_automation":
+        return frozenset({"edit", "transport"})
     test = DELETING.get(method)
     if test is not None and test(params or {}):
         return frozenset({"edit", "delete"})

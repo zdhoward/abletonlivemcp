@@ -11,7 +11,15 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from .errors import Invalid
-from .models import ArrangementClipAddr, ClipAddr, ClipRef, DevicePath, ExpectName, Index
+from .models import (
+    ArrangementClipAddr,
+    ClipAddr,
+    ClipRef,
+    DevicePath,
+    ExpectName,
+    Index,
+    TrackSel,
+)
 from .models import _Model as Model
 
 Beats = Annotated[float, Field(ge=0, le=16384)]
@@ -224,6 +232,15 @@ class AutomationEdit(Model):
     clear: bool = False
 
 
+class AutomationTake(Model):
+    """One parameter's moves: hold each point's value until the next, or ramp=true to glide."""
+
+    track: TrackSel
+    parameter: AutoParam
+    points: Annotated[list[Breakpoint], Field(min_length=1, max_length=64)]
+    ramp: bool = False
+
+
 # ---- audio editing ----------------------------------------------------------------------------
 
 
@@ -235,7 +252,8 @@ class WarpOp(Model):
 
 
 __all__ = [
-    "ArrangementClipAddr", "ArrangementEdit", "AutoParam", "AutomationEdit", "ClipAddr",
+    "ArrangementClipAddr", "ArrangementEdit", "AutoParam", "AutomationEdit", "AutomationTake",
+    "ClipAddr",
     "ClipEdit", "ClipFields", "ClipGroove", "ClipRef", "CueAdd", "CueEdit", "NewArrangementClip",
     "NewClip", "Note", "NoteMod", "NoteRange", "Quantize", "Ramp", "Region", "Step", "Transpose",
     "WarpOp",

@@ -21,7 +21,7 @@ MANIFEST = ".abletonlivemcp-install.json"
 DOMAINS = (
     "common", "session", "tracks", "scenes", "clips", "notes", "devices", "browser", "drums",
     "racks", "arrangement", "automation", "recording", "editing", "song", "view", "devx", "labels",
-    "probe", "meter",
+    "probe", "meter", "autorecord",
 )  # fmt: skip
 # The fixed dev probe table (dom_probe.PROBE_NUMBERS). Development add-on: release archives
 # omit every probe, a source checkout has every probe, and a partial set is refused.

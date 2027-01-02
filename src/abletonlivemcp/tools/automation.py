@@ -1,20 +1,24 @@
-"""Toolset `automation`: Session-clip envelopes. Live returns no envelope for Arrangement clips
-(P-10 on 12.2 and 12.4.17), so those refuse and name the route through a Session clip (P-30)."""
+"""Toolset `automation`: Session-clip envelopes, and track automation recorded in real time.
+Live returns no envelope for Arrangement clips (P-10 on 12.2 and 12.4.17), so those refuse and
+name live_record_automation."""
 
 from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import Field
 
 from .. import chain
 from ..errors import Invalid
 from ..models import ClipRef, ResponseFormat
-from ..models_clips import AutomationEdit, AutoParam, Span
+from ..models_clips import AutomationEdit, AutomationTake, AutoParam, Span
 from ..server import _call, _overwrite, _read, clip_selector, issue_refs, unsupported
 
 ARRANGEMENT = (
-    "Live gives scripts no envelope on Arrangement clips (checked on 12.2 and 12.4.17). Put the "
-    "notes and the automation on a Session clip of the same track, then copy it to the timeline "
-    "with live_create_arrangement_clips(from_session=<scene>): it arrives as track automation. "
-    "For a part that is already there, copy its notes to that Session clip first and use "
-    "replace=true; MPE expression is not carried over"
+    "Live gives scripts no envelope on Arrangement clips (checked on 12.2 and 12.4.17). For parts "
+    "already on the timeline use live_record_automation: it plays the range once and records the "
+    "moves as track automation, leaving the clips alone. For a new part, write the automation on "
+    "a Session clip and copy it with live_create_arrangement_clips(from_session=<scene>)"
 )
 
 
@@ -92,4 +96,29 @@ def live_set_automation(targets: list[AutomationEdit]) -> dict:
     return _call("set_automation", {"targets": items})
 
 
-__all__ = ["Span", "live_get_automation", "live_set_automation"]
+@_overwrite
+def live_record_automation(
+    start: Annotated[float, Field(ge=0)],
+    end: Annotated[float, Field(gt=0)],
+    targets: Annotated[list[AutomationTake], Field(min_length=1, max_length=16)],
+) -> dict:
+    """Write Arrangement track automation (volume, pan, sends, device parameters) over existing
+    clips by playing beats start..end once (<= 30 s, audible) and recording the moves. Each
+    target holds its points' values [{time,value}] (song beats, raw min..max), or glides between
+    them with ramp=true; at `end` the parameter goes back to what it was. Needs a stopped
+    transport and no armed track. Steps land up to ~0.1 s early. Returns an operation: poll
+    live_get_operation. Restores playhead, loop and record switches."""
+    refs = issue_refs([param_selector(t.track, t.parameter) for t in targets])
+    items = [
+        {
+            "ref": ref["ref"],
+            "kind": ref["kind"],
+            "points": [p.model_dump() for p in t.points],
+            "ramp": t.ramp,
+        }
+        for t, ref in zip(targets, refs, strict=True)
+    ]
+    return _call("record_automation", {"start": start, "end": end, "targets": items})
+
+
+__all__ = ["Span", "live_get_automation", "live_record_automation", "live_set_automation"]

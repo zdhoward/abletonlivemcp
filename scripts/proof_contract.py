@@ -1,7 +1,7 @@
 """The frozen v2 tool surface and Live scenario proof metadata.
 
 ``FINAL_SURFACE`` maps each tool module (``tools/<module>.py``) to the exact tool names it
-registers: 32 core + 34 additional = 66. The toolset of a module follows the T-002
+registers: 32 core + 35 additional = 67. The toolset of a module follows the T-002
 rule in ``server.toolset_of`` (core domains -> ``core``; else the module name with ``_`` -> ``-``).
 ``LEGACY_TOOLS`` are the pre-v2 names still registered until their batch replaces them; a batch
 removes a legacy name by no longer registering it (this file needs no edit for that).
@@ -63,7 +63,11 @@ FINAL_SURFACE: dict[str, tuple[str, ...]] = {
         "live_edit_arrangement_clips",
         "live_revert_arrangement_clips",
     ),
-    "automation": ("live_get_automation", "live_set_automation"),
+    "automation": (
+        "live_get_automation",
+        "live_record_automation",
+        "live_set_automation",
+    ),
     "recording": ("live_record",),
     "editing": ("live_edit_audio_clip",),
     "view": ("live_view",),
@@ -90,7 +94,7 @@ OWNER: dict[str, int] = {
 LEGACY_TOOLS: dict[str, tuple[str, ...]] = {}  # every batch has landed; none remain
 
 CORE_LIMIT = 32
-ALL_LIMIT = 66
+ALL_LIMIT = 67
 # Typed response contracts add ~23 KB of useful structure. Track input cost separately
 # so output coverage cannot silently pay for an increasingly complex request surface.
 CORE_INPUT_BYTES = 30_000
@@ -98,8 +102,9 @@ CORE_LISTING_BYTES = 70_000  # includes the seed group input and receipt
 CORE_LISTING_TARGET = 64_000
 # What a default install actually lists: core plus the always-on automation and arrangement
 # toolsets. Optional inputs advertise no redundant null branch (server._drop_optional_null).
-DEFAULT_INPUT_BYTES = 37_000
-DEFAULT_LISTING_BYTES = 88_500  # Includes reversible creation and seed group plans.
+DEFAULT_INPUT_BYTES = 38_500
+# Includes reversible creation, seed group plans and recorded Arrangement automation.
+DEFAULT_LISTING_BYTES = 91_000
 
 # The nine ordered phases of the complete Live proof. Scenario files
 # in scripts/final_cases/*.json name one of these as their ``phase``.

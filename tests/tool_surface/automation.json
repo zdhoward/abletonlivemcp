@@ -205,6 +205,182 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
+  "description": "Write Arrangement track automation (volume, pan, sends, device parameters) over existing\nclips by playing beats start..end once (<= 30 s, audible) and recording the moves. Each\ntarget holds its points' values [{time,value}] (song beats, raw min..max), or glides between\nthem with ramp=true; at `end` the parameter goes back to what it was. Needs a stopped\ntransport and no armed track. Steps land up to ~0.1 s early. Returns an operation: poll\nlive_get_operation. Restores playhead, loop and record switches.",
+  "inputSchema": {
+   "$defs": {
+    "AutoParam": {
+     "additionalProperties": false,
+     "properties": {
+      "device": {
+       "items": {
+        "anyOf": [
+         {
+          "minimum": 0,
+          "type": "integer"
+         },
+         {
+          "pattern": "^pad:(0|[1-9]\\d?|1[01]\\d|12[0-7])$",
+          "type": "string"
+         }
+        ]
+       },
+       "maxItems": 12,
+       "minItems": 1,
+       "type": "array"
+      },
+      "mixer": {
+       "enum": [
+        "volume",
+        "panning",
+        "send",
+        "track_activator",
+        "crossfader"
+       ],
+       "type": "string"
+      },
+      "parameter": {
+       "anyOf": [
+        {
+         "minimum": 0,
+         "type": "integer"
+        },
+        {
+         "maxLength": 120,
+         "type": "string"
+        }
+       ]
+      },
+      "send": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    },
+    "AutomationTake": {
+     "additionalProperties": false,
+     "properties": {
+      "parameter": {
+       "$ref": "#/$defs/AutoParam"
+      },
+      "points": {
+       "items": {
+        "$ref": "#/$defs/Breakpoint"
+       },
+       "maxItems": 64,
+       "minItems": 1,
+       "type": "array"
+      },
+      "ramp": {
+       "default": false,
+       "type": "boolean"
+      },
+      "track": {
+       "anyOf": [
+        {
+         "minimum": 0,
+         "type": "integer"
+        },
+        {
+         "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
+         "type": "string"
+        }
+       ],
+       "description": "Track index, \"return:N\" or \"master\""
+      }
+     },
+     "required": [
+      "track",
+      "parameter",
+      "points"
+     ],
+     "type": "object"
+    },
+    "Breakpoint": {
+     "additionalProperties": false,
+     "properties": {
+      "time": {
+       "maximum": 16384,
+       "minimum": 0,
+       "type": "number"
+      },
+      "value": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "time",
+      "value"
+     ],
+     "type": "object"
+    }
+   },
+   "properties": {
+    "end": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "start": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "targets": {
+     "items": {
+      "$ref": "#/$defs/AutomationTake"
+     },
+     "maxItems": 16,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "start",
+    "end",
+    "targets"
+   ],
+   "type": "object"
+  },
+  "name": "live_record_automation",
+  "outputSchema": {
+   "additionalProperties": true,
+   "properties": {
+    "operation": {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    "parameters": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "seconds": {
+     "type": "number"
+    },
+    "unverified": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "operation",
+    "parameters",
+    "seconds",
+    "unverified"
+   ],
+   "type": "object"
+  },
+  "title": "Record automation"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
   "description": "Write Session-clip automation (Arrangement: then live_create_arrangement_clips\nfrom_session): optional clear, delete_range [start,end], then steps [{time,length,value}]\nand ramps [{start,end,from,to,steps}] (value in the parameter's raw min..max).\nAlternatively points [{time,value}] (2-3, increasing) creates linear segments over the full\nclip (requires clear=true); a middle point tunes the shape.\nLive retains coincident boundary guard events. No native Bezier curvature setter exists.\nPoints cannot mix with steps/ramps.\nReadback samples and actual event counts per item.",
   "inputSchema": {
    "$defs": {

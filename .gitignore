@@ -117,10 +117,12 @@ Backup/
 !/src/abletonlivemcp/tools/devices_visibility.py
 !/remote_script/AbletonLiveMCP/arrangement_rollback.py
 !/remote_script/AbletonLiveMCP/devices_placement.py
+!/remote_script/AbletonLiveMCP/dom_autorecord.py
 !/remote_script/AbletonLiveMCP/dom_meter.py
 !/scripts/final_cases/monitoring.json
 !/scripts/final_cases/monitoring.py
 !/tests/test_device_reliability.py
+!/tests/test_autorecord.py
 !/tests/test_meter_range.py
 !/tests/test_monitoring.py
 !/tests/test_routing_diagnostics.py

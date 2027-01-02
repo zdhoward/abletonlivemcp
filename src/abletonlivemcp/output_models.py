@@ -482,6 +482,14 @@ class MeterRange(TypedDict):
 
 
 @open_output
+class AutomationRecording(TypedDict):
+    operation: Row
+    parameters: list[str]
+    seconds: float
+    unverified: list[str]
+
+
+@open_output
 class VitalPreset(TypedDict):
     file: str
     preset: Row
@@ -568,6 +576,7 @@ TOOL_OUTPUTS: dict[str, type] = {
     "live_edit_arrangement_clips": WriteReceipt,
     "live_get_automation": Automation,
     "live_set_automation": WriteReceipt,
+    "live_record_automation": AutomationRecording,
     "live_record": Recording,
     "live_edit_audio_clip": WriteReceipt,
     "live_view": View,

@@ -10,6 +10,11 @@ disposable Set that was never saved. This covers the changes below, not the full
 - **Arrangement automation (P-10, P-30).** `automation_envelope` returns nothing on an
   Arrangement clip, as on 12.2. A Session clip with a volume envelope, copied with
   `from_session`, became track automation, and the fader followed it during playback.
+- **Recorded automation.** `live_record_automation` recorded steps and a ramp on two track
+  volumes, a second section, and a move inside the first one. The faders read back as asked
+  during and after each range, and the clips did not change. A controller that arms the
+  selected track was connected. A pan, a send and a compressor threshold also recorded and
+  read back.
 - **Arrangement edits (P-19).** The probe's clip create, trim, delete, duplicate and take-lane
   steps caused no crash. Live still has no call that splits a clip. The move, split and
   take-lane tools are not built.
