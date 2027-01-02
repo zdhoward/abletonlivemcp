@@ -175,8 +175,9 @@ def _arrange_sections(sections: str = "intro, verse, chorus, outro") -> str:
         "2. Plan section lengths in bars -> beats. Place clips with "
         "live_create_arrangement_clips; adjust with live_edit_arrangement_clips; add markers with "
         "live_set_cue_points (cue operations are asynchronous: poll live_get_operation).\n"
-        "3. Known 12.2 limits: arrangement automation and some cue/clip edits return "
-        "refused:unsupported; report them, do not work around them.\n"
+        "3. For volume or device moves, write the automation on a Session clip and place it with "
+        "from_session: Live has no direct Arrangement envelope. Other refused:unsupported edits: "
+        "report them.\n"
         "4. Read back with live_get_arrangement."
     )
 

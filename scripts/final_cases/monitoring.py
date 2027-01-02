@@ -79,7 +79,7 @@ async def check_meter(run, case, chk):
         tracks == run.saved["meter"]["tracks"] and tracks[-1] == "master",
         "the requested track and Main were sampled", repr(tracks),
     )  # fmt: skip
-    levels = [v for row in data["tracks"] for v in (row["peak"], *row["left"], *row["right"])]
+    levels = [v for row in data["tracks"] for v in (row["peak"], row["mean"])]
     chk.require(all(0 <= v <= 1 for v in levels), "levels are normalized 0..1")
     back = result["restored"]
     restored = back["transport"] == back["playhead"]["state"] == "restored"

@@ -53,6 +53,18 @@ def test_schema_edits_reach_tools_list_and_explicit_null_still_works(monkeypatch
     assert not result.is_error and seen == [{}], result
 
 
+def test_hello_lists_only_refusing_abilities_unless_asked(monkeypatch):
+    from abletonlivemcp.tools import session
+
+    states = {"a": "supported", "b": "unverified", "c": "disabled", "d": "unsupported"}
+    report = {k: {"state": v, "reason": "r"} for k, v in states.items()}
+    monkeypatch.setattr(session, "_call", lambda _m, _p=None: {"capability_report": dict(report)})
+    slim = session.live_hello.__wrapped__()
+    assert set(slim["capability_report"]) == {"c", "d"}
+    assert slim["capability_counts"] == dict.fromkeys(sorted(states.values()), 1)
+    assert session.live_hello.__wrapped__(detail=True)["capability_report"] == report
+
+
 def test_install_copies_script_and_rejects_non_library(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()

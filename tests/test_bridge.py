@@ -910,3 +910,22 @@ def test_arrangement_cues_are_scoped_and_the_largest_page_fits_the_signed_reply(
         refused["message"]
     )
     assert reads[0] == 0  # refused on the collection's length: no cue field was read
+
+
+def test_one_pump_serves_a_whole_exchange_and_an_idle_one_returns_at_once(private_config):
+    server = core.BridgeServer(lambda m, p: {"ran": m}, port=0)
+    server.start()
+    try:
+        began = time.monotonic()
+        server.pump(window=5.0)
+        assert time.monotonic() - began < 1.0  # nobody is connected
+        got = []
+        client = bridge.BridgeClient(port=server.port)
+        caller = threading.Thread(target=lambda: got.append(client.call("record", {})))
+        caller.start()
+        eventually(lambda: server._connections)
+        server.pump(window=5.0)  # one tick: authentication, command and reply
+        caller.join(5)
+        assert got == [{"ran": "record"}]
+    finally:
+        server.stop()

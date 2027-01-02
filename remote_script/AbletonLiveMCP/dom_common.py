@@ -494,7 +494,11 @@ def ref_issue(ctx, p):
     """References for a batch of index selectors (all or nothing). Each row also describes
     the object it binds (a cue's time, a clip's span and length) so a confirmation can show
     exactly what that reference will act on. A track or return selector with
-    ``"dependencies": true`` also lists the tracks whose routing its deletion breaks."""
+    ``"dependencies": true`` also lists the tracks whose routing its deletion breaks. With
+    ``"created": true`` the row says whether this server made the object and nobody has
+    changed it since."""
+    from . import created_ledger  # noqa: PLC0415 - it builds on this module
+
     out, flagged_tracks = [], []
     for item in _items(p, "targets"):
         nodes = reference_nodes(ctx.song, item)
@@ -515,6 +519,8 @@ def ref_issue(ctx, p):
                     row[attr] = value
         if nodes[-1][0] in ("track", "return_track") and flag(item, "dependencies", "targets"):
             flagged_tracks.append((row, obj))
+        if flag(item, "created", "targets"):
+            row["created"] = created_ledger.own(ctx, nodes)
         out.append(row)
     if flagged_tracks:
         try:

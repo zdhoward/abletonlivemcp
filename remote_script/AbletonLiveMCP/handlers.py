@@ -14,6 +14,7 @@ import functools
 from itertools import islice
 from types import SimpleNamespace
 
+from . import created_ledger
 from .core import Invalid, log_failure, public_error
 from .dom_common import (  # noqa: F401 - limits re-exported for callers and tests
     APPEND_PLACEMENT_VERIFIED,
@@ -108,6 +109,7 @@ def make_dispatch(song_supplier, app, safety=None):
     safety = safety or Safety(song_supplier)
     operations = Operations(safety)
     bound = {"song": None, "table": None}
+    ledger = SimpleNamespace(safety=safety)
 
     def table():
         song = safety.song()  # bumps generation / clears refs and lease on Set change
@@ -136,7 +138,11 @@ def make_dispatch(song_supplier, app, safety=None):
             handler = table()[method]
             if method in OWN_UNDO_STEPS:
                 return handler(params, targets)
-            return _one_undo_step(bound["song"], lambda: handler(params, targets), operations)
+            touched = created_ledger.before(ledger, targets)
+            try:
+                return _one_undo_step(bound["song"], lambda: handler(params, targets), operations)
+            finally:
+                created_ledger.after(ledger, touched)
         except Refused as refusal:
             return refusal.result()
 

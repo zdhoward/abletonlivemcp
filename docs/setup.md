@@ -208,8 +208,10 @@ Setup starts in read-only mode. To let your assistant edit:
 
 The switch takes effect without a restart. Set `read_only` back to `true` when you
 finish. New configs allow `transport` and `edit`; other permissions are opt-in.
-Ordinary edits do not ask for confirmation. Deletion also requires a client with
-form elicitation. See [local permissions](permissions.md). After an unknown write
+Ordinary edits do not ask for confirmation. Deletion needs the `delete` permission and a
+client with form elicitation, except that
+[unchanged objects the server made](permissions.md#what-is-deleted-without-asking) need no
+form. See [local permissions](permissions.md). After an unknown write
 outcome, read the state before trying another edit.
 
 ## Upgrades
@@ -247,8 +249,8 @@ If Live resets the Control Surface slot to None, the script failed to load. Chec
 that you installed into the User Library selected in Live's Library settings, then
 inspect Live's `Log.txt`. Use the folder for your exact version:
 
-- Windows: `%APPDATA%/Ableton/Live 12.2/Preferences/Log.txt`
-- macOS: `~/Library/Preferences/Ableton/Live 12.2/Log.txt` (untested here)
+- Windows: `%APPDATA%/Ableton/Live <version>/Preferences/Log.txt`
+- macOS: `~/Library/Preferences/Ableton/Live <version>/Log.txt` (untested here)
 
 A warning from `live_hello` means the running script differs from the host's bundled
 copy. Even with identical version numbers, a source checkout and a pip installation

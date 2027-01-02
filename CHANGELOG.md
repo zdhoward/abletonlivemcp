@@ -6,6 +6,21 @@ minor version once the first public release is tagged.
 
 ## [Unreleased]
 
+Reinstall the Remote Script and restart Live for these.
+
+- Calls to Live take about 0.1 seconds instead of 2. The script now answers its socket from
+  Live's own display update.
+- `live_delete` no longer asks when every target is a MIDI clip or device-free track that the
+  server made and nobody has changed. It still needs the `delete` permission.
+- `live_meter_range` takes up to 24 `sections` in one call, returns peak and mean with
+  approximate dB, and skips tracks without audio instead of refusing. The levels over time
+  are now opt-in with `timeline=true`.
+- `live_hello` lists only the actions that refuse, plus counts. `detail=true` returns the whole
+  capability report.
+- A refused Arrangement envelope write explains the route through a Session clip.
+- A browser path that does not exist lists the names at that level and any near match.
+- `scripts/mcp_call.py` calls the tools from a shell or another script.
+
 - `live_meter_range` accepts up to 15 tracks plus Main and refuses a larger request or a
   range over 30 seconds before sending it to Live. The refusal gives the limit in beats.
 - Assign an existing Groove Pool entry to Session or Arrangement clips and read

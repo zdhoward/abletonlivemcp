@@ -8,7 +8,7 @@ references issued by ``ref_issue`` and runs two-pass (validate all, then write w
 
 import os
 
-from . import dom_song
+from . import created_ledger, dom_song
 from .core import Invalid
 from .dom_common import (
     BATCH_LIMIT,
@@ -38,17 +38,21 @@ from .dom_common import (
 ANY_KIND = "any"  # safety.ANY_KIND; importing it here is circular (safety imports dom_*)
 
 CAPABILITIES = {
-    "clip.groove": (UNVERIFIED, "P-22 assigned a Session groove. Clearing with None failed"),
+    "clip.groove": (SUPPORTED, "read back on Live 12.4.17; None cannot clear it (P-22)"),
     "clip.create_audio": (SUPPORTED, "P-08: ClipSlot.create_audio_clip, absolute path"),
     "clip.duplicate": (UNVERIFIED, "ClipSlot.duplicate_clip_to; no 12.2 probe yet"),
     "arrangement.delete_clip": (
         SUPPORTED, "P-19 Basic 12.2, 2026-11-11: delete read back"
     ),
-    "arrangement.duplicate": (DISABLED, "Arrangement-to-Arrangement copy remains unqualified"),
+    "arrangement.duplicate": (
+        DISABLED, "not built: crash risk on Live 12.2; P-19 ran it on 12.4.17 without a crash"
+    ),
     "arrangement.from_session": (
         SUPPORTED, "P-19 Basic 12.2, 2026-11-11: Session copy only; no crash"
     ),
-    "arrangement.take_lanes": (DISABLED, "take-lane create/edit crash risk on 12.2 (P-19)"),
+    "arrangement.take_lanes": (
+        DISABLED, "not built: crash risk on Live 12.2; P-19 ran it on 12.4.17 without a crash"
+    ),
 }
 
 ROW_LIMIT = 128  # clips per scan read
@@ -478,6 +482,8 @@ def create_clips(ctx, p, t):
         else:
             slot.create_audio_clip(e["file"])
         clip = slot.clip
+        if e["kind"] == "midi":
+            created_ledger.add(ctx, created_ledger.CLIP, clip, e["track"])
         apply_fields(clip, e["fields"])
         ids = clip.add_new_notes(e["notes"]) if e["notes"] else ()
         song = ctx.song
@@ -521,6 +527,7 @@ def delete_clips(ctx, p, t):
             if _in_take_lane(r):
                 require(ctx, "arrangement.take_lanes")
             require(ctx, "arrangement.delete_clip", ((_owner(r), "delete_clip"),))
+    created_ledger.require_own(ctx, p, resolved)
     ordered = for_deletion(resolved)
 
     def write(r):
@@ -542,7 +549,7 @@ def duplicate_clips(ctx, p, t):
     (``{track, scene}``) when given, else into the next empty slot below it on its track.
     Nothing is overwritten and no scene is created: every destination is resolved and checked
     (a regular track that takes this clip's kind, an empty slot no other item of the batch
-    claims) before the first write. Arrangement duplication is disabled on 12.2 (P-19)."""
+    claims) before the first write. Arrangement duplication is not built (P-19)."""
     items, resolved = p.get("targets"), t["targets"]
     taken = []  # slots promised to items of this batch
 

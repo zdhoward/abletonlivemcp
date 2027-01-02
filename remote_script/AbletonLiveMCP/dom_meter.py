@@ -35,7 +35,7 @@ from .dom_arrangement import _send_playhead
 from .dom_common import WRITE, _index, _number, owner_node, require
 
 CAPABILITIES = {
-    "meter.range": ("unverified", "offline tests only; start_time then start_playing unproven"),
+    "meter.range": ("supported", "ranges and sections played and put back on Live 12.4.17"),
 }
 
 MAX_TRACKS = 16  # Main included
@@ -51,7 +51,14 @@ JUMP_SLACK = 0.5  # seconds of playback a beat may be ahead of the elapsed time
 STOP_SLACK = 2 * TICK_SECONDS  # playback after our stop, beyond the elapsed time
 MAX_GAP = 1.0  # seconds of playback without a sample
 TASK_LIMIT = 60.0
+MAX_SECTIONS = 24  # ranges one call measures, each played and put back on its own
+MAX_TOTAL_SECONDS = 120.0  # of playback over all sections of a call
+SECTIONS_TASK_LIMIT = MAX_TOTAL_SECONDS * 1.25 + MAX_SECTIONS * 10.0
 UNITS = "live_meter_normalized_0_to_1"
+# Level of a meter position. Measured on Live 12.4.17 with a 997 Hz sine from -60 to 0 dBFS: a
+# straight line, within 0.1 dB. Short hits between two samples are missed, so a drum's peak can
+# read a few dB low when the range holds only a few of them.
+DB_PER_UNIT, DB_AT_ZERO = 76.0, -70.0
 RECORD_SWITCHES = ("record_mode", "session_record", "arrangement_overdub")
 
 
@@ -69,22 +76,24 @@ def launch_position(song):
 
 
 def _tracks(song, p):
-    """``[(selector, track)]`` with Main last; refuses duplicates and tracks without audio."""
+    """``([(selector, track)], skipped)`` with Main last. A track without audio output (a MIDI
+    track with no instrument) has no meter: it is skipped and named, not a reason to refuse."""
     sels = p.get("tracks") or []
     if not isinstance(sels, list):
         raise Invalid("'tracks' must be a list of track selectors")
     sels = [s for s in sels if s != "master"] + ["master"]
     if len(sels) > MAX_TRACKS:
         raise Invalid(f"at most {MAX_TRACKS} tracks at once, Main included")
-    out = []
+    out, skipped = [], []
     for sel in sels:
         track = owner_node(song, sel)[1]
         if any(track == t for _s, t in out):
             raise Invalid(f"track {sel!r} is listed twice")
         if not getattr(track, "has_audio_output", True):
-            raise Invalid(f"track {sel!r} has no audio output, so it has no audio meter")
+            skipped.append({"track": sel, "reason": "no audio output"})
+            continue
         out.append((sel, track))
-    return out
+    return out, skipped
 
 
 def _level(track, side):
@@ -94,8 +103,14 @@ def _level(track, side):
     return value
 
 
-def _summary(tracks, samples, start, end):
-    """Per-track peaks, means and a merged timeline from ``[(beat, [(left, right), ...])]``."""
+def _db(level):
+    """dBFS of a meter position; None when the meter shows nothing."""
+    return round(level * DB_PER_UNIT + DB_AT_ZERO, 1) if level > 0 else None
+
+
+def _summary(tracks, samples, start, end, timeline):
+    """Per-track peaks and means from ``[(beat, [(left, right), ...])]``, with the merged
+    left/right ``timeline`` when it was asked for."""
     size = math.ceil(len(samples) / MAX_POINTS)
     groups = [samples[i : i + size] for i in range(0, len(samples), size)]
     beats = [s[0] for s in samples]
@@ -104,27 +119,30 @@ def _summary(tracks, samples, start, end):
     for n, (sel, _track) in enumerate(tracks):
         peaks = [max(values[n]) for _b, values in samples]
         top = max(peaks)
-        rows.append(
-            {
-                "track": sel,
-                "peak": top,
-                "peak_beat": beats[peaks.index(top)],
-                "mean": sum(peaks) / len(peaks),
-                "left": [max(v[n][0] for _b, v in g) for g in groups],
-                "right": [max(v[n][1] for _b, v in g) for g in groups],
-            }
-        )
-    return {
+        row = {
+            "track": sel,
+            "peak": round(top, 4),
+            "peak_beat": round(beats[peaks.index(top)], 3),
+            "mean": round(sum(peaks) / len(peaks), 4),
+        }
+        row["peak_db_approx"], row["mean_db_approx"] = _db(row["peak"]), _db(row["mean"])
+        if timeline:
+            row["left"] = [round(max(v[n][0] for _b, v in g), 4) for g in groups]
+            row["right"] = [round(max(v[n][1] for _b, v in g), 4) for g in groups]
+        rows.append(row)
+    out = {
         "units": UNITS,
         "is_db": False,
         "sample_count": len(samples),
         "first_beat": beats[0],
         "last_beat": beats[-1],
         "largest_gap_beats": max(b - a for a, b in zip(edges, edges[1:])),  # noqa: B905
-        "samples_per_point": size,
-        "beats": [g[0][0] for g in groups],  # the first beat merged into each point
         "tracks": rows,
     }
+    if timeline:
+        out["samples_per_point"] = size
+        out["beats"] = [round(g[0][0], 3) for g in groups]  # first beat merged into each point
+    return out
 
 
 class _Run:
@@ -313,7 +331,8 @@ class _Run:
         count = len(self.samples)
         if count < self.min_samples:
             return self.reject("too_few_samples", f"{count} samples, {self.min_samples} needed")
-        data = _summary(self.tracks, self.samples, self.start, self.end)
+        timeline = bool(self.params.get("timeline"))
+        data = _summary(self.tracks, self.samples, self.start, self.end, timeline)
         gap, most = data["largest_gap_beats"], MAX_GAP * float(song.tempo) / 60.0
         if gap > most:
             return self.reject("incomplete_coverage", f"{gap:.2f} beats passed without a sample")
@@ -551,50 +570,125 @@ class _Run:
         return abs(at - self.parked) <= EPS
 
 
+class _Series:
+    """Several ranges one after the other. Each is a whole ``_Run``: it puts the transport, the
+    playhead and the loop back before the next one seeks, so stopping between two is always safe.
+    The series ends at the first range that fails or that the user interrupted, and keeps the
+    measurements made before it."""
+
+    def __init__(self, make, spans):
+        self.make, self.spans, self.done = make, list(spans), []
+        self.run = make(*self.spans[0])
+
+    def merge(self, out):
+        out = {**out, "measurements": self.done}
+        if out["status"] == "complete":
+            out.pop("measurement", None)
+            out.pop("requested", None)
+        else:
+            out["failed_section"] = len(self.done)
+        return out
+
+    def step(self):
+        out = self.run.step()
+        if out is None:
+            return None
+        if out["status"] != "complete":
+            return self.merge(out)
+        self.done.append({**out["requested"], **out["measurement"]})
+        if len(self.done) == len(self.spans):
+            return self.merge(out)
+        back = out["restored"]
+        if "left_to_user" in (back["transport"], back["playhead"]["state"]):
+            why = {"code": "user_change", "message": "the transport was used between two sections"}
+            return self.merge({**out, "status": "not_applied", "rejected": why})
+        self.run = self.make(*self.spans[len(self.done)])
+        return None
+
+    def finalize(self):
+        return self.merge({"status": "unknown", **self.run.finalize()})
+
+    def unresolved(self):
+        return self.run.unresolved()
+
+
+def _spans(song, p, least):
+    """``[(start, end, seconds)]`` of one range or of ``sections``, all checked before playing."""
+    sections = p.get("sections")
+    if sections is None:
+        rows = [{"start": p.get("start"), "end": p.get("end")}]
+    elif not isinstance(sections, list) or not 1 <= len(sections) <= MAX_SECTIONS:
+        raise Invalid(f"'sections' must list 1..{MAX_SECTIONS} ranges")
+    else:
+        rows = sections
+    last, out = float(song.song_length), []
+    for n, row in enumerate(rows):
+        where = "" if sections is None else f"sections[{n}]: "
+        if not isinstance(row, dict):
+            raise Invalid(f"{where}expected {{start, end}}")
+        start = float(_number(row.get("start"), "start", 0.0))
+        end = float(_number(row.get("end"), "end", 0.0))
+        if end <= start:
+            raise Invalid(f"{where}'end' must be after 'start'")
+        if end > last + EPS:
+            raise Invalid(f"{where}beat {end:g} is past the end of this song at beat {last:g}")
+        seconds = (end - start) * 60.0 / float(song.tempo)
+        if seconds > MAX_SECONDS:
+            raise Invalid(
+                f"{where}the range is {seconds:.1f} s at this tempo; at most {MAX_SECONDS:g} s"
+            )
+        if seconds < least * TICK_SECONDS:
+            raise Invalid(
+                f"{where}the range is {seconds:.2f} s, too short for {least} samples at about "
+                f"{1 / TICK_SECONDS:g} a second"
+            )
+        out.append((start, end, seconds))
+    total = sum(s for _a, _b, s in out)
+    if total > MAX_TOTAL_SECONDS:
+        raise Invalid(f"the sections play {total:.0f} s in all; at most {MAX_TOTAL_SECONDS:g} s")
+    return out
+
+
+def _run_time(seconds):
+    return SEEK_WAIT + START_WAIT + seconds * 1.25 + START_WAIT + RESTORE_WAIT + 2.0
+
+
 def meter_range(ctx, p, _t):
     song = ctx.song
     if getattr(song, "back_to_arranger", False):
         raise Refused("arrangement_overridden", "Session overrides Arrangement")
     play = "continue_playing" if launch_position(song) is None else "start_playing"
     state = require(ctx, "meter.range", ((song, play), (song, "current_song_time")))
-    start = float(_number(p["start"], "start", 0.0))
-    end = float(_number(p["end"], "end", 0.0))
-    if end <= start:
-        raise Invalid("'end' must be after 'start'")
     least = _index(p.get("min_samples", MIN_SAMPLES), "min_samples", MAX_MIN_SAMPLES + 1)
     if least < 2:
         raise Invalid(f"'min_samples' must be 2..{MAX_MIN_SAMPLES}")
-    last = float(song.song_length)
-    if end > last + EPS:
-        raise Invalid(f"beat {end:g} is past the end of this song at beat {last:g}")
-    seconds = (end - start) * 60.0 / float(song.tempo)
-    if seconds > MAX_SECONDS:
-        raise Invalid(f"the range is {seconds:.1f} s at this tempo; at most {MAX_SECONDS:g} s")
-    if seconds < least * TICK_SECONDS:
-        raise Invalid(
-            f"the range is {seconds:.2f} s, too short for {least} samples at about "
-            f"{1 / TICK_SECONDS:g} a second"
-        )
-    tracks = _tracks(song, p)
+    spans = _spans(song, p, least)
+    tracks, skipped = _tracks(song, p)
     ctx.operations.check_transport()
     if _recording(song):
         raise Refused("recording_active", f"{_recording(song)[0]} is on; playing would record")
     if song.is_playing:
         raise Refused("transport_playing", "Live is playing; stop the transport first")
-    run = _Run(ctx, dict(p), tracks, start, end, seconds, least)
+
+    def make(start, end, seconds):
+        return _Run(ctx, dict(p), tracks, start, end, seconds, least)
+
+    several = p.get("sections") is not None
+    run = _Series(make, spans) if several else make(*spans[0])
     task = ctx.operations.start_task(
         "meter_range",
         run.step,
-        timeout=SEEK_WAIT + START_WAIT + run.play_limit + RESTORE_WAIT + 2.0,
+        timeout=sum(_run_time(s) for _a, _b, s in spans),
         finalize=run.finalize,
         hold=run.unresolved,
-        limit=TASK_LIMIT,
+        limit=SECTIONS_TASK_LIMIT if several else TASK_LIMIT,
     )
     return {
         "operation": task,
         "units": UNITS,
         "tracks": [sel for sel, _t in tracks],
-        "seconds": seconds,
+        "skipped": skipped,
+        "seconds": sum(s for _a, _b, s in spans),
         "unverified": ["meter.range"] if state == "unverified" else [],
     }
 

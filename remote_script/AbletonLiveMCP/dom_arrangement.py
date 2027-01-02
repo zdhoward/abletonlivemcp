@@ -11,7 +11,7 @@ observe the playhead, toggle on a later tick, observe the cue where Live puts it
 
 import math
 
-from . import arrangement_rollback
+from . import arrangement_rollback, created_ledger
 from .core import Invalid
 from .dom_clips import (
     MAX_NEW_LENGTH,
@@ -48,8 +48,10 @@ from .dom_common import (
 
 CAPABILITIES = {
     "arrangement.create_clip": (SUPPORTED, "P-08: Track.create_midi_clip/create_audio_clip"),
-    "arrangement.split": (DISABLED, "crash-prone on Live 12.2 (P-19)"),
-    "arrangement.move": (DISABLED, "duplicate + delete is crash-prone on Live 12.2 (P-19)"),
+    "arrangement.split": (DISABLED, "not built: Live has no split call (P-19)"),
+    "arrangement.move": (
+        DISABLED, "not built: crash risk on Live 12.2; P-19 ran it on 12.4.17 without a crash"
+    ),
     "cue.edit": (UNVERIFIED, "asynchronous seek/observe/toggle; P-16 unrun"),
 }
 
@@ -383,6 +385,8 @@ def create_arrangement_clips(ctx, p, t):
         if len(new) != 1:
             raise RuntimeError(f"expected 1 new arrangement clip, found {len(new)}")
         clip = new[0]
+        if e["kind"] != "audio":
+            created_ledger.add(ctx, created_ledger.CLIP, clip, track)
         if reversible:
             # Keep an identifiable clip even if setting its name or adding notes fails.
             made.append((track, clip))
@@ -415,7 +419,7 @@ class _Kind:
 
 def edit_arrangement_clips(ctx, p, t):
     """Field edits on arrangement clips (markers/loop widen-then-narrow, name, colour, mute and
-    the audio fields). move_to/split_at/take-lane edits are disabled on 12.2; delete goes
+    the audio fields). move_to/split_at/take-lane edits are not built; delete goes
     through live_delete. With ``reversible`` (MIDI, no loop/marker edits) the reply's
     ``rollback`` holds a receipt that restores the clips."""
     items, resolved = p.get("targets"), t["targets"]

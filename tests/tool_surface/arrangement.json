@@ -6,7 +6,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;\nplaced after the track's last clip), or from_session (scene index on the same track;\ncopies notes and Session automation to the timeline). Overlaps refuse. Copies are kept;\ndirect arrangement envelope reads are unavailable. replace=True deletes only clips wholly\ninside the destination span (needs the local delete permission and your confirmation).\nTake lanes refuse on 12.2. reversible=True (MIDI only) returns rollback.receipt for\nlive_revert_arrangement_clips.",
+  "description": "New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;\nplaced after the track's last clip), or from_session (scene index on the same track;\ncopies notes and Session automation to the timeline: the way to write Arrangement\nautomation). Overlaps refuse. replace=True deletes only clips wholly\ninside the destination span (needs the local delete permission and your confirmation).\nTake lanes refuse. reversible=True (MIDI only) returns rollback.receipt for\nlive_revert_arrangement_clips.",
   "inputSchema": {
    "$defs": {
     "NewArrangementClip": {
@@ -239,7 +239,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips\nrefuse on Live 12.2. Assign groove={index, expect_name} from the Groove Pool.\nreversible=True (MIDI clips without looping, loop, markers or groove edits) returns\nrollback.receipt for live_revert_arrangement_clips.",
+  "description": "Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips\nrefuse. Assign groove={index, expect_name} from the Groove Pool.\nreversible=True (MIDI clips without looping, loop, markers or groove edits) returns\nrollback.receipt for live_revert_arrangement_clips.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {

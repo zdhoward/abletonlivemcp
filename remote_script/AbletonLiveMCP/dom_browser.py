@@ -13,6 +13,7 @@ Two load routes:
   expected and observed locations in its record.
 """
 
+import re
 from itertools import islice
 
 from .core import Invalid, log_failure, public_error
@@ -76,7 +77,7 @@ TARGET_CATEGORIES = {
 CAPABILITIES = {
     "load.group": (UNVERIFIED, "Group Track audio effect placement needs Live verification"),
     "load.audio_track": (SUPPORTED, "audio effect loads observed since M1 (live_write_test)"),
-    "load.midi_track": (UNVERIFIED, "P-14 unrun: instrument/drum loads onto a MIDI track"),
+    "load.midi_track": (SUPPORTED, "an instrument loaded and read back on Live 12.4.17"),
     "load.return": (UNVERIFIED, "P-14 unrun: loads onto a return track"),
     "load.master": (UNVERIFIED, "P-14 unrun: loads onto the master track"),
     "load.chain": (UNVERIFIED, "P-14 unrun: selected_chain then load_item"),
@@ -143,6 +144,23 @@ def _find_child(node, name, unique, budget=WALK_BUDGET):
     return matches, False
 
 
+def _names_here(node, name):
+    """The end of a "no such child" message: names sharing the start of a word with ``name``,
+    else the first ones, so a caller can correct the path without listing the folder."""
+    names = [str(c.name)[:60] for c in islice(_iter_children(node), LIST_LIMIT)]
+    words = [w[:4] for w in re.split(r"\W+", name.lower()) if len(w) > 2]  # survives a typo
+    near = [n for n in names if any(w in n.lower() for w in words)]
+    shown, size = [], 0
+    for other in (near or names)[:8]:
+        size += len(other) + 4
+        if size > 180:  # the bridge cuts an error off at 300 characters
+            break
+        shown.append(other)
+    if not shown:
+        return "; nothing is listed there"
+    return f"; {'similar' if near else 'there'}: {', '.join(map(repr, shown))}"
+
+
 def _walk_path(item, names):
     if not isinstance(names, list) or len(names) > PATH_LIMIT:
         raise Invalid(f"'path' must be a list of at most {PATH_LIMIT} names")
@@ -153,7 +171,7 @@ def _walk_path(item, names):
         if not match:
             if exhausted:
                 raise Refused("browser_budget", f"path walk exceeded {WALK_BUDGET} nodes")
-            raise Invalid(f"no child named {name!r}")
+            raise Invalid(f"no child named {name[:60]!r}{_names_here(item, name)}")
         item = match[0]
     return item
 
@@ -170,7 +188,10 @@ def _walk_path_unique(root, names):
             raise Refused("browser_budget", f"path walk exceeded {WALK_BUDGET} nodes")
         if len(matches) != 1:
             code = "item_not_found" if not matches else "ambiguous_item"
-            raise Refused(code, f"{len(matches)} children named {name!r}; expected exactly 1")
+            hint = "" if matches else _names_here(item, name)
+            raise Refused(
+                code, f"{len(matches)} children named {name[:60]!r}; expected exactly 1{hint}"
+            )
         item = matches[0]
     return item
 

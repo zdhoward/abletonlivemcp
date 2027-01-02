@@ -279,7 +279,11 @@ def _selector(t: StructTarget) -> dict:
 
 
 def _structural(
-    targets: list[StructTarget], routes: dict[str, str], verb: str, rows: list | None = None
+    targets: list[StructTarget],
+    routes: dict[str, str],
+    verb: str,
+    rows: list | None = None,
+    only_created: bool = False,
 ) -> dict:
     """Validate every target and issue every reference first (or use ``rows``, references a
     confirmation already showed), then one route call per bridge method in ROUTE_ORDER
@@ -301,8 +305,9 @@ def _structural(
                 f"{verb} takes at most {ROUTE_LIMITS[method]} tracks per call (larger batches "
                 "outrun the bridge deadline); split the batch"
             )
+    extra = {"only_created": True} if only_created else {}
     steps = [
-        (method, lambda m=method, items=items: _call(m, {"targets": items}))
+        (method, lambda m=method, items=items: _call(m, {"targets": items, **extra}))
         for method, items in groups.items()
     ]
     return _untrusted(run_steps(steps))
@@ -353,7 +358,7 @@ def _plan_delete(args: dict) -> Plan:
     _routable(targets, DELETE_ROUTES, "delete")
     selectors = []
     for t in targets:
-        sel = {**_selector(t), "expect_name": t.expect_name}
+        sel = {**_selector(t), "expect_name": t.expect_name, "created": True}
         selectors.append({**sel, "dependencies": True} if t.kind in _ROUTED else sel)
     rows = issue_refs(selectors)
     lines = []
@@ -363,17 +368,20 @@ def _plan_delete(args: dict) -> Plan:
         if t.kind in _ROUTED:
             note += "; device sidechains not checked"
         lines.append(f"{r['kind']} {r['name']!r} ({where}){note}")
-    return Plan(lines, {"rows": rows})
+    own = all(r.get("created") is True for r in rows)
+    return Plan(lines, {"rows": rows, "only_created": own}, own=own)
 
 
 @_destructive
 def live_delete(targets: StructTargets) -> dict:
     """Delete tracks, returns, scenes, clips or devices (mixed). Every target needs
-    expect_name; a human confirms the objects read from Live. Children are deleted before
-    parents; no rollback."""
+    expect_name; a human confirms the objects read from Live, except MIDI clips and device-free
+    tracks this server made and nobody changed. Children go before parents; no rollback."""
     _check_expect_names(targets)
     plan = confirmed_plan()
-    return _structural(targets, DELETE_ROUTES, "delete", plan["rows"] if plan else None)
+    if plan is None:
+        return _structural(targets, DELETE_ROUTES, "delete")
+    return _structural(targets, DELETE_ROUTES, "delete", plan["rows"], plan.get("only_created"))
 
 
 @_create

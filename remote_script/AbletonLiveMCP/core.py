@@ -23,6 +23,9 @@ MAX_NODES = 16384
 FRAME_TIMEOUT = 5.0  # absolute frame deadline: trickling bytes does not reset it
 EXCHANGE_TIMEOUT = 15.0  # includes authentication, queueing, execution and sending
 REQUEST_TIMEOUT = 10.0  # additionally bounds the wait for drain()
+PUMP_STEP = 0.001  # one sleep of the Live main thread that lets connection threads run
+PUMP_WINDOW = 0.02  # most of a ~0.1 s display tick one open exchange may hold
+PUMP_REPLY = 0.01  # extra time to send the reply of a command that used the window up
 AUTH_TIMEOUT = 2.0  # accept -> verified client_auth; a keyless peer cannot hold a slot longer
 CAPABILITIES = {
     "authenticated_envelopes": True,
@@ -538,12 +541,34 @@ class BridgeServer:
             if thread is not threading.current_thread():
                 thread.join(max(0, end - time.monotonic()))
 
+    def pump(self, window=PUMP_WINDOW):
+        """Only the Live main thread calls this, once per display tick. Live keeps Python's
+        interpreter lock between ticks, so the connection threads hardly run on their own: an
+        exchange used to advance about one frame per several ticks (~2 s a call). Sleeping here
+        hands them the lock. An idle tick costs one short sleep; while an exchange is open the
+        tick stays up to ``window`` seconds, so a whole exchange fits in one tick."""
+        self.drain()
+        end = time.monotonic() + window
+        extended = False
+        while True:
+            time.sleep(PUMP_STEP)
+            ran = self.drain()
+            now = time.monotonic()
+            if ran and now >= end and not extended:
+                # A slow command used the window up: still send its reply, once per tick.
+                end, extended = now + PUMP_REPLY, True
+            with self._lock:
+                open_exchange = bool(self._connections or self._queue)
+            if now >= end or self._stop.is_set() or not open_exchange:
+                return
+
     def drain(self, budget=8):
-        """Only the Live main thread calls this; never waits on a socket or client."""
+        """Run queued requests; never waits on a socket or client. True when any ran."""
+        ran = False
         for _ in range(budget):
             with self._lock:
                 if self._stop.is_set() or not self._queue:
-                    return
+                    return ran
                 pending = self._queue.popleft()
                 if pending.state != "queued":
                     continue
@@ -555,12 +580,14 @@ class BridgeServer:
                     continue
                 pending.state = "started"  # atomic with the timeout/cancel decision
             response = self._run(pending.request)
+            ran = True
             with self._lock:
                 pending.state = "completed"
                 if not pending.abandoned:
                     pending.response = response
                 pending.event.set()
                 self._pending.discard(pending)
+        return ran
 
     def _run(self, req):
         try:

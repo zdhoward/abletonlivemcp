@@ -20,7 +20,7 @@ to false enables only the listed capabilities:
 | `transport` | Playback, range metering, section analysis, launches, selection, and view changes |
 | `edit` | Track/clip/device edits, recording, chain builds, and undo/redo |
 | `files` | MIDI export and new Vital preset copies. MIDI import also requires `edit` |
-| `delete` | Deletion, with human form confirmation at the MCP layer (see below) |
+| `delete` | Deletion. A person confirms it in a form, except for unchanged objects the server made (see below) |
 
 `live_revert_arrangement_clips` needs `edit` and fresh confirmation. Removing created
 clips also requires `delete`. Unknown receipt kinds require both permissions.
@@ -51,6 +51,20 @@ references (`expect_clip` / `expect_replace` for replaces): if the Set changes w
 is open, the call refuses (`stale_target`, `target_changed`) and nothing is deleted. An
 acceptance that does not match a question shown for these same arguments refuses
 `confirmation_stale`.
+
+### What is deleted without asking
+
+`live_delete` skips the form when every target is a MIDI clip or a track without devices that
+this server created and nobody has changed since. When it creates such an object, the Remote
+Script records its name, notes and settings. It compares them again in the same step that
+deletes. One target that does not match brings the form back for the whole call. The `delete`
+permission is still required.
+
+These always ask: clips with envelopes, tracks with devices or automation, audio clips,
+scenes, return tracks, duplicates, cue deletes, `replace` and receipt reverts. The record lives
+in memory only. Opening another Set or restarting Live empties it, and then everything asks.
+One limit: Live does not show scripts MPE expression, so expression drawn into notes the
+server wrote does not count as a change.
 
 The Remote Script decides whether a bridge call deletes from strictly typed arguments: a
 `replace` that is not a JSON boolean is refused before any permission decision, so a string

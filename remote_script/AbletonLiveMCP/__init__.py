@@ -38,7 +38,7 @@ class AbletonLiveMCP(ControlSurface):
     def update_display(self):  # called by Live ~every 100 ms on the main thread
         super().update_display()
         if self._server is not None:
-            self._server.drain()
+            self._server.pump()
         if self._dispatch is not None:
             try:  # advance pending loads even when no request arrived; never break Live's tick
                 self._dispatch.operations.tick()

@@ -117,7 +117,7 @@ def rejected(snap, code):
 
 
 def test_measures_the_requested_beats_on_every_track_and_restores(rig):
-    rig.begin(tracks=[0, 1, "return:0"])
+    rig.begin(tracks=[0, 1, "return:0"], timeline=True)
     assert not rig.song.is_playing and rig.song.current_song_time == 8.0  # nothing blocks the call
     snap = rig.run()
     assert snap["state"] == "ready", snap
@@ -125,6 +125,7 @@ def test_measures_the_requested_beats_on_every_track_and_restores(rig):
     assert data["units"] == "live_meter_normalized_0_to_1" and data["is_db"] is False
     assert [t["track"] for t in data["tracks"]] == [0, 1, "return:0", "master"]
     assert [t["peak"] for t in data["tracks"]] == [0.5, 0.7, 0.1, 0.9]
+    assert [t["peak_db_approx"] for t in data["tracks"]] == [-32.0, -16.8, -62.4, -1.6]
     assert 100 <= data["first_beat"] < data["last_beat"] < 104 and data["sample_count"] >= 15
     assert data["beats"] == sorted(data["beats"])
     for row in data["tracks"]:
@@ -170,10 +171,39 @@ def test_bad_requests_are_refused_before_any_change(rig, params):
     assert not rig.song.is_playing and rig.song.current_song_time == 8.0
 
 
-def test_a_track_without_audio_output_is_refused(rig):
+def test_a_track_without_audio_output_is_skipped_and_named(rig):
     rig.song.tracks[1].has_audio_output = False
-    with pytest.raises(ValueError, match="no audio output"):
-        rig.call(tracks=[1])
+    out = rig.call(tracks=[1, 0])
+    assert out["tracks"] == [0, "master"]
+    assert out["skipped"] == [{"track": 1, "reason": "no audio output"}]
+
+
+def test_sections_are_measured_in_turn_without_a_timeline(rig):
+    rig.begin(start=None, end=None, sections=[{"start": 100, "end": 104}, {"start": 40, "end": 44}])
+    snap = rig.run()
+    assert snap["state"] == "ready", snap
+    rows = snap["result"]["measurements"]
+    assert [(r["start"], r["end"]) for r in rows] == [(100, 104), (40, 44)]
+    assert all(r["tracks"][-1]["peak"] == 0.9 and "left" not in r["tracks"][-1] for r in rows)
+    assert not rig.song.is_playing and rig.song.current_song_time == 8.0
+
+
+def test_a_section_the_user_interrupts_ends_the_series_and_keeps_the_earlier_ones(rig):
+    rig.begin(start=None, end=None, sections=[{"start": 100, "end": 104}, {"start": 40, "end": 60}])
+    rig.until(lambda _s: rig.song.is_playing and 41 < rig.song.current_song_time < 60)
+    rig.song.is_playing = False
+    snap = rig.run()
+    assert snap["state"] == "failed" and snap["result"]["failed_section"] == 1, snap
+    assert snap["result"]["rejected"]["code"] == "transport_stopped"
+    assert [r["start"] for r in snap["result"]["measurements"]] == [100]
+
+
+def test_sections_are_all_checked_before_anything_plays(rig):
+    for sections in ([], [{"start": 0, "end": 4}, {"start": 9, "end": 8}],
+                     [{"start": 0, "end": 58}] * 5):
+        with pytest.raises(ValueError):
+            rig.call(start=None, end=None, sections=sections)
+    assert not rig.song.is_playing and rig.song.current_song_time == 8.0
 
 
 @pytest.mark.parametrize("switch", dom_meter.RECORD_SWITCHES)
@@ -321,7 +351,7 @@ def test_read_only_turned_on_before_the_seek_moves_nothing(rig):
 
 def test_a_long_range_outlives_the_short_task_cap_and_stays_bounded(rig):
     """29 s of playback: the registry capped every task at 10 s."""
-    rig.begin(end=158, tracks=[0, 1])
+    rig.begin(end=158, tracks=[0, 1], timeline=True)
     snap = rig.run()
     assert snap["state"] == "ready", snap
     data = snap["result"]["measurement"]
@@ -575,6 +605,19 @@ def test_host_limits_match_the_bridge():
 
     assert session.MAX_METER_TRACKS + 1 == dom_meter.MAX_TRACKS
     assert session.MAX_METER_SECONDS == dom_meter.MAX_SECONDS
+    assert session.MAX_METER_SECTIONS == dom_meter.MAX_SECTIONS
+
+
+def test_host_takes_a_range_or_sections(monkeypatch):
+    meter, sent = host_tool(monkeypatch)
+    meter(sections=[[0, 4], [8, 12]], timeline=True)
+    assert sent[-1][1] == {
+        "sections": [{"start": 0, "end": 4}, {"start": 8, "end": 12}],
+        "tracks": [], "min_samples": 5, "timeline": True, "generation": 7,
+    }  # fmt: skip
+    for bad in ({}, {"start": 1}, {"start": 0, "end": 4, "sections": [[0, 4]]}):
+        with pytest.raises(Invalid, match="start and end, or sections"):
+            meter(**bad)
 
 
 def test_host_refuses_a_sixteenth_track_before_calling_live(monkeypatch):

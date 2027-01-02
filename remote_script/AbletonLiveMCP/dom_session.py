@@ -25,9 +25,9 @@ from .dom_common import (
 CAPABILITIES = {
     "transport.play": ("supported", "start_playing/stop_playing in use since v1"),
     "transport.jump_to": ("supported", "current_song_time write used by ref_lab cues"),
-    "transport.continue": ("unverified", "Song.continue_playing; final proof decides"),
+    "transport.continue": ("supported", "Song.continue_playing, played on Live 12.4.17"),
     "transport.stop_all_clips": ("unverified", "Song.stop_all_clips; final proof decides"),
-    "transport.jump_by": ("unverified", "Song.jump_by; final proof decides"),
+    "transport.jump_by": ("supported", "Song.jump_by, read back on Live 12.4.17"),
     "transport.cue_jump": ("unverified", "jump_to_next_cue/prev_cue; final proof decides"),
     "transport.tap_tempo": ("unverified", "P-01: tap_tempo present; behaviour unproven"),
     "transport.nudge": ("unverified", "P-01: nudge_up/down present; behaviour unproven"),

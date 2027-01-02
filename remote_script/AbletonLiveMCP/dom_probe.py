@@ -33,7 +33,7 @@ from .dom_common import READ, WRITE, Refused, _same
 
 # The fixed probe list (plan section 4). P-21, P-25 and P-26 are not used; P-28 has no row.
 PROBE_NUMBERS = (
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 27, 29,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 27, 29, 30,
 )  # fmt: skip
 SCRATCH_LIMIT = 8  # max scratch objects one probe run may create
 

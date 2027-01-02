@@ -372,6 +372,9 @@ class Plan:
     lines: list[str]
     data: dict
     action: Literal["deletes", "restores"] = "deletes"
+    # Every target was made by this server and the bridge saw no change since: nobody's work is
+    # at stake, so nobody is asked. The write must make the bridge check that again.
+    own: bool = False
 
 
 # tool name -> plan(arguments) for the deleting paths; filled by the tool modules.
@@ -542,6 +545,26 @@ def _confirmation_unavailable(ctx: Context) -> bool:
     return not ctx.session.can_send_request
 
 
+MAY_OWN = frozenset({"live_delete"})  # tools whose plan can say ``own``
+
+# What a client without a working form can still do, for the refusals it gets instead.
+WITHOUT_FORM = {
+    "live_delete": (
+        ". Without the form this server deletes only MIDI clips and device-free tracks it created"
+        " itself and nobody changed. To replace a device, live_move_device it to a muted parking"
+        " track, then live_load_item the new one"
+    ),
+}
+
+
+def _no_form(name: str) -> ToolFailure:
+    reason = (
+        f"{name} needs a human confirmation, but this client does not support form elicitation"
+        + WITHOUT_FORM.get(name, "")
+    )
+    return ToolFailure(_explain(Refusal("confirmation_unavailable", reason)))
+
+
 def _by_name(fn, name: str, params: list[inspect.Parameter], extra: str, hint) -> None:
     """Give a resolver every tool argument by name plus one injected keyword ``extra``."""
     kw = inspect.Parameter.KEYWORD_ONLY
@@ -568,6 +591,8 @@ def _confirmation_resolver(name: str, params: list[inspect.Parameter], plan_reso
             )
         if name in DELETING and not deletes(name, kwargs):
             return None
+        if isinstance(approval, Approval) and approval.plan.own:
+            return None
         if isinstance(approval, Approval):  # the text rendered once for the held plan
             return Elicit(approval.message, Confirmation)
         return Elicit(confirmation_message(name, kwargs), Confirmation)
@@ -593,22 +618,17 @@ def _plan_resolver(name: str, params: list[inspect.Parameter]):
             except ToolError:  # refused on a resume: the approval already shown is not kept
                 _take_approval(_shown_approval(ctx, name, kwargs))
                 raise
-        if _confirmation_unavailable(ctx):
-            raise ToolFailure(
-                _explain(
-                    Refusal(
-                        "confirmation_unavailable",
-                        f"{name} needs a human confirmation, but this client does not support "
-                        "form elicitation",
-                    )
-                )
-            )
+        unavailable = _confirmation_unavailable(ctx)
+        if unavailable and name not in MAY_OWN:
+            raise _no_form(name)
         asking = Asking(None, _client_label(ctx), bool(ctx.request_state))
         if name not in PLANS:
             return asking
         # bind the question to the objects it names: those already shown, or read now in Live
         shown = _shown_approval(ctx, name, kwargs)
         plan = shown.plan if shown else _make_plan(name, kwargs)
+        if unavailable and not plan.own:
+            raise _no_form(name)
         if name == REVERT:
             # Only the receipt, read in Live for this plan, says whether the revert deletes
             # created clips or restores edited ones: check that before anyone is asked.
@@ -655,7 +675,8 @@ def _check_confirmed(name: str, outcome, asking=None, approval: Approval | None 
         )
     else:
         how = f"{detail} after {seconds:.1f} s; {client}"
-    refusal = Refusal("not_confirmed", f"confirmation missing for {name} ({how})")
+    hint = WITHOUT_FORM.get(name, "")
+    refusal = Refusal("not_confirmed", f"confirmation missing for {name} ({how}){hint}")
     raise ToolFailure(_explain(refusal))
 
 
@@ -747,7 +768,8 @@ def _guard(fn, annotations: ToolAnnotations, mutation: bool):
                 if approval is not None:  # the confirmed plan decides a revert's permissions
                     action = approval.plan.action
                 if always or deletes(fn.__name__, kwargs):
-                    _check_confirmed(fn.__name__, outcome, asking, approval)
+                    if approval is None or not approval.plan.own:
+                        _check_confirmed(fn.__name__, outcome, asking, approval)
                     if fn.__name__ in PLANS:
                         if approval is None:
                             raise ToolFailure(

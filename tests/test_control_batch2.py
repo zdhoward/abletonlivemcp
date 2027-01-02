@@ -310,10 +310,10 @@ def test_set_session_refuses_count_in_and_tuning(live):
         assert out["code"] == "unsupported" and song.tempo == 120.0
 
 
-def test_transport_jump_and_unverified_flag(live):
+def test_transport_jump_by(live):
     song, _a, d, g = live
     out = d("transport", {"generation": g, "action": "jump_by", "beats": 4})
-    assert song.current_song_time == 4 and out["unverified"] == ["transport.jump_by"]
+    assert song.current_song_time == 4 and out["unverified"] == []
     out = d("transport", {"generation": g, "action": "next_cue"})
     assert out["code"] == "unsupported"  # the fake Song has no jump_to_next_cue
 

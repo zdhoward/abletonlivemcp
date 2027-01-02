@@ -25,11 +25,12 @@ DOMAINS = (
 )  # fmt: skip
 # The fixed dev probe table (dom_probe.PROBE_NUMBERS). Development add-on: release archives
 # omit every probe, a source checkout has every probe, and a partial set is refused.
-PROBES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 27, 29)
+PROBES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 27, 29,
+          30)  # fmt: skip
 REQUIRED = frozenset(
     {"__init__.py", "core.py", "handlers.py", "operations.py", "safety.py", "version.py"}
     | {f"dom_{name}.py" for name in DOMAINS}
-    | {"arrangement_rollback.py", "devices_placement.py"}
+    | {"arrangement_rollback.py", "created_ledger.py", "devices_placement.py"}
 )
 OPTIONAL_PROBES = frozenset(f"probe_p{n:02d}.py" for n in PROBES)
 

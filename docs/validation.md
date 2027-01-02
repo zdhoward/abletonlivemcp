@@ -1,11 +1,34 @@
 # Validation and limits
 
+## Live 12.4.17 (unreleased)
+
+On 2027-01-01 the development build ran against Live 12.4.17 Suite on Windows, in a
+disposable Set that was never saved. This covers the changes below, not the full write ledger.
+
+- **Speed.** A call that does no work took 107 ms (median), down from 1,975 ms in the same
+  Live with the earlier script.
+- **Arrangement automation (P-10, P-30).** `automation_envelope` returns nothing on an
+  Arrangement clip, as on 12.2. A Session clip with a volume envelope, copied with
+  `from_session`, became track automation, and the fader followed it during playback.
+- **Arrangement edits (P-19).** The probe's clip create, trim, delete, duplicate and take-lane
+  steps caused no crash. Live still has no call that splits a clip. The move, split and
+  take-lane tools are not built.
+- **Deleting without the form.** An unchanged Session clip, Arrangement clip and track made by
+  the server were deleted. A clip with an envelope, a track with automation, a track with
+  a device and a track the server did not make all kept the form.
+- **Meters.** A 997 Hz sine from -60 to 0 dBFS gave `dB = 76 x position - 70` within about
+  0.1 dB. Drum-like audio read within about 0.5 dB when a sample caught the hit and up to
+  several dB low when it did not. A three-section call restored the playhead.
+- **Also read back.** An instrument load on a MIDI track, a groove assignment, `jump_by`,
+  `continue`, and a loop ending exactly at the end of the song. A loop past the end refused.
+
 ## Windows connection check (1.1.0)
 
 On 2026-12-28, Codex connected to Live 12.4.17 Suite on Windows through the
 1.1.0 host and matching Remote Script. `live_hello` confirmed the build match,
 `live_get_session` returned the tempo and `live_get_tracks` returned track names.
-This check covered reads only. Editing on 12.4.17 remains unqualified.
+This check covered reads only. The unreleased build has since been
+[checked with edits](#live-12417-unreleased).
 
 Separately, OpenCode 2.6.7 reported the freshly installed PyPI server as
 connected. That check covered client startup only. The temporary library used
@@ -276,7 +299,8 @@ tests and Ruff passed. Server wheel and Remote Script were reinstalled before th
 - Custom drum-pad browser loading/building and pad copying refuse unsupported. Stock kit
   loading, pad reads/mute, rack macro edits and nested Simpler edits were exercised.
 - Plugin preset selection depends on the plugin and exposed API; the tested unsupported path refuses.
-- Unsafe arrangement split/move/take-lane writes and arrangement automation are disabled.
+- Arrangement clip split, move and take-lane writes are not built. Arrangement automation is
+  written through a Session clip. Direct envelope reads and writes refuse.
 - Native browser Collections cannot be written; organization uses local labels and track properties.
 - Save and reopen is not qualified by this server. The Live 12.2 API dump
   (`docs/data/live-12.2-api.json`) has no member that saves a Set to a path or opens one

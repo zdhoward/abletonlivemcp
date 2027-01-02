@@ -1,5 +1,5 @@
-"""Toolset `automation`: Session-clip envelopes. Arrangement automation refuses on Live 12.2
-(``automation_envelope`` returns None there, P-10)."""
+"""Toolset `automation`: Session-clip envelopes. Live returns no envelope for Arrangement clips
+(P-10 on 12.2 and 12.4.17), so those refuse and name the route through a Session clip (P-30)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,13 @@ from ..models import ClipRef, ResponseFormat
 from ..models_clips import AutomationEdit, AutoParam, Span
 from ..server import _call, _overwrite, _read, clip_selector, issue_refs, unsupported
 
-ARRANGEMENT = "automation_envelope returns None on arrangement clips in Live 12.2 (P-10)"
+ARRANGEMENT = (
+    "Live gives scripts no envelope on Arrangement clips (checked on 12.2 and 12.4.17). Put the "
+    "notes and the automation on a Session clip of the same track, then copy it to the timeline "
+    "with live_create_arrangement_clips(from_session=<scene>): it arrives as track automation. "
+    "For a part that is already there, copy its notes to that Session clip first and use "
+    "replace=true; MPE expression is not carried over"
+)
 
 
 def param_selector(track, p: AutoParam) -> dict:
@@ -57,12 +63,13 @@ def live_get_automation(
 
 @_overwrite
 def live_set_automation(targets: list[AutomationEdit]) -> dict:
-    """Write Session-clip automation: optional clear, delete_range [start,end], then steps
-    [{time,length,value}] and ramps [{start,end,from,to,steps}] (value in the parameter's
-    raw min..max). Alternatively points [{time,value}] (2-3, increasing) creates linear
-    segments over the full clip (requires clear=true); a middle point tunes the shape.
-    Live retains coincident boundary guard
-    events. No native Bezier curvature setter exists. Points cannot mix with steps/ramps.
+    """Write Session-clip automation (Arrangement: then live_create_arrangement_clips
+    from_session): optional clear, delete_range [start,end], then steps [{time,length,value}]
+    and ramps [{start,end,from,to,steps}] (value in the parameter's raw min..max).
+    Alternatively points [{time,value}] (2-3, increasing) creates linear segments over the full
+    clip (requires clear=true); a middle point tunes the shape.
+    Live retains coincident boundary guard events. No native Bezier curvature setter exists.
+    Points cannot mix with steps/ramps.
     Readback samples and actual event counts per item."""
     for t in targets:
         _session_only(t.clip)

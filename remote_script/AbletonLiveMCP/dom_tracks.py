@@ -14,6 +14,7 @@ duplicates worked). P-17 routing is unrun: routing writes are ``unverified`` and
 import math
 import re
 
+from . import created_ledger
 from .core import Invalid, Refused, log_failure
 from .dom_common import (
     BATCH_LIMIT,
@@ -50,7 +51,7 @@ CAPABILITIES = {
     "mixer.db": ("supported", "P-06: bisection over str_for_value, -6 dB -> -5.992 dB"),
     "mixer.crossfade": ("supported", "P-06: crossfade_assign 0/1/2 written and read back"),
     "mixer.master": ("supported", "P-06: master crossfader/cue_volume ranges read"),
-    "track.delete": ("unverified", "P-05: delete works; undo did not restore the fixture"),
+    "track.delete": ("supported", "deletes on 12.2 and 12.4.17; undo may not restore it (P-05)"),
     "track.duplicate": ("unverified", "P-05: shape known; final proof decides"),
     "track.group_from_seed": ("unverified", "group membership of new tracks unproven"),
 }
@@ -97,6 +98,8 @@ def create_track(ctx, p, _t):
         song.create_audio_track(index)
     else:
         raise Invalid("'kind' must be 'midi' or 'audio'")
+    made = song.tracks[len(song.tracks) - 1 if index == -1 else index]
+    created_ledger.add(ctx, created_ledger.TRACK, made)
     return {"track_count": len(song.tracks)}
 
 
@@ -551,6 +554,8 @@ def create_tracks(ctx, p, _t):
             seq, prefix = song.tracks, ""
             at = len(seq) - 1 if index == -1 else at
         track = seq[at]
+        if kind != "return":
+            created_ledger.add(ctx, created_ledger.TRACK, track)
         if name is not None:
             track.name = name
         if color is not None:
@@ -1080,6 +1085,7 @@ def delete_tracks(ctx, p, t):
     regular = sum(1 for r in resolved if r.path[-1][0] == "track")
     if regular and regular >= len(song.tracks):
         raise Invalid("a Set must keep at least one regular track")
+    created_ledger.require_own(ctx, p, resolved)
 
     def write(r):
         kind, name = r.path[-1][0], r.obj.name

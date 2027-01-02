@@ -27,7 +27,8 @@ CAPABILITIES = {
     "automation.session": (SUPPORTED, "P-10: session clip envelopes"),
     "automation.arrangement": (
         DISABLED,
-        "automation_envelope returns None on arrangement clips in Live 12.2 (P-10)",
+        "Live gives no envelope on Arrangement clips (P-10 on 12.2 and 12.4.17); automate a "
+        "Session clip and copy it with live_create_arrangement_clips from_session",
     ),  # fmt: skip
 }
 

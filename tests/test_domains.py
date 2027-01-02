@@ -101,7 +101,8 @@ def test_domain_modules_use_relative_imports_and_the_stdlib_only():
                     assert node.module.split(".")[0] in allowed, path.name
                 elif node.module is None and path.name != "dom_probe.py":
                     assert all(
-                        a.name.startswith("dom_") or a.name == "arrangement_rollback"
+                        a.name.startswith("dom_")
+                        or a.name in ("arrangement_rollback", "created_ledger")
                         for a in node.names
                     ), path.name
                 elif node.module is None:

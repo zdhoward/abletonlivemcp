@@ -18,8 +18,8 @@ Works with **Claude Code**, **Codex** and **OpenCode**.
 ## Install
 
 You'll need Python 3.10 or later and Ableton Live on the same computer as your AI
-client. We tested Live 12.2 on Windows and [checked connection and track
-reads on Live 12.4.17](docs/validation.md). macOS is untested.
+client. We tested Live 12.2 on Windows and [checked reads and a smaller set of
+edits on Live 12.4.17](docs/validation.md). macOS is untested.
 
 Find your **User Library** in Live's **Settings > Library**, then close Live and run:
 
@@ -69,7 +69,7 @@ You can explore tracks, clips, notes, devices and mixer settings immediately.
 **Editing starts disabled.** When you're ready to make changes, save a copy of your
 Set and [enable writes](docs/setup.md#enable-writes). The server then applies
 ordinary edits without asking for confirmation. Deletions require separate
-permission and confirmation.
+permission, and confirmation unless the server made the object and nobody changed it.
 
 Once editing is enabled, try requests such as:
 

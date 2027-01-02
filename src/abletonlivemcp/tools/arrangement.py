@@ -1,4 +1,4 @@
-"""Toolset `arrangement`: arrangement reads, clips and cue points (Live 12.2 limits: P-08/P-19)."""
+"""Toolset `arrangement`: arrangement reads, clips and cue points (limits: P-08/P-19)."""
 
 from __future__ import annotations
 
@@ -106,10 +106,10 @@ def live_create_arrangement_clips(
 ) -> dict:
     """New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;
     placed after the track's last clip), or from_session (scene index on the same track;
-    copies notes and Session automation to the timeline). Overlaps refuse. Copies are kept;
-    direct arrangement envelope reads are unavailable. replace=True deletes only clips wholly
+    copies notes and Session automation to the timeline: the way to write Arrangement
+    automation). Overlaps refuse. replace=True deletes only clips wholly
     inside the destination span (needs the local delete permission and your confirmation).
-    Take lanes refuse on 12.2. reversible=True (MIDI only) returns rollback.receipt for
+    Take lanes refuse. reversible=True (MIDI only) returns rollback.receipt for
     live_revert_arrangement_clips."""
     if reversible and any(c.replace for c in clips):
         raise Invalid("reversible creation cannot replace existing clips")
@@ -186,7 +186,7 @@ def live_revert_arrangement_clips(receipt: RollbackReceipt) -> dict:
 @_overwrite
 def live_edit_arrangement_clips(targets: list[ArrangementEdit], reversible: bool = False) -> dict:
     """Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips
-    refuse on Live 12.2. Assign groove={index, expect_name} from the Groove Pool.
+    refuse. Assign groove={index, expect_name} from the Groove Pool.
     reversible=True (MIDI clips without looping, loop, markers or groove edits) returns
     rollback.receipt for live_revert_arrangement_clips."""
     check_clip_grooves(targets)

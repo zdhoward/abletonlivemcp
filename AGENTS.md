@@ -10,6 +10,8 @@ Rules for coding agents. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, style 
   When a Set needs saving, say so and let the person press Ctrl+S.
 - Test writes only in a disposable Set. Check which Set is open before the first write.
 - Close or restart Live only when the open Set is disposable or the person says so.
+- To call the MCP tools from a script or shell, use `scripts/mcp_call.py` (command line, or
+  `from mcp_call import run`). It starts a fresh server, so it runs the current code.
 
 ## Changes
 

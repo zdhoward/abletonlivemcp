@@ -10,6 +10,7 @@ from .. import engineering, server
 from ..errors import Invalid
 from ..install import packaged_identity
 from ..models import TrackSel
+from ..models_clips import Span
 from ..models_control import (
     Bpm,
     Groove,
@@ -25,13 +26,20 @@ from ..server import _call, _control, _generation, _overwrite, _read, _read_back
 
 
 @_read
-def live_hello(term: Annotated[str, Field(max_length=100)] | None = None) -> dict:
+def live_hello(
+    term: Annotated[str, Field(max_length=100)] | None = None, detail: bool = False
+) -> dict:
     """Handshake: protocol, Live version, build id, variant, generation, read_only and
-    dev_probes (bridge config, re-read per call), dialogs and CPU,
-    capability_report (supported/unverified/disabled/unsupported per ability) and toolsets.
-    script: the Remote Script's version and build vs this host's; warning when they differ.
+    dev_probes, dialogs, CPU, toolsets, capability_report: the abilities that refuse
+    (detail=true: all). script: its build vs this host's; warning when they differ.
     Call first. Optional term maps mixing vocabulary (e.g. mix bus) to Live functions."""
     out = {**_call("hello"), "toolsets": server.toolsets()}
+    report = out.get("capability_report") or {}
+    states = [row.get("state") for row in report.values()]
+    out["capability_counts"] = {s: states.count(s) for s in sorted(set(states), key=str)}
+    if not detail:
+        works = ("supported", "unverified")
+        out["capability_report"] = {k: v for k, v in report.items() if v.get("state") not in works}
     if term is not None:
         out["engineering"] = engineering.lookup(term)
     out["script"] = script = compare_script(out.get("script"))
@@ -127,7 +135,8 @@ def live_transport(action: TransportAction, beats: float | None = None) -> dict:
 
 
 MAX_METER_TRACKS = 15  # the bridge meters 16, and Main always takes one
-MAX_METER_SECONDS = 30.0
+MAX_METER_SECONDS = 30.0  # of one range
+MAX_METER_SECTIONS = 24
 
 
 def _without_main(tracks):
@@ -137,28 +146,42 @@ def _without_main(tracks):
 
 @_control
 def live_meter_range(
-    start: Annotated[float, Field(ge=0)],
-    end: Annotated[float, Field(gt=0)],
+    start: Annotated[float, Field(ge=0)] | None = None,
+    end: Annotated[float, Field(gt=0)] | None = None,
     tracks: Annotated[
         list[TrackSel], Field(max_length=MAX_METER_TRACKS), BeforeValidator(_without_main)
     ]
     | None = None,
     min_samples: Annotated[int, Field(ge=2, le=100)] = 5,
+    sections: Annotated[list[Span], Field(min_length=1, max_length=MAX_METER_SECTIONS)]
+    | None = None,
+    timeline: bool = False,
 ) -> dict:
     """Play beats start..end once (<= 30 s, so at most BPM / 2 beats; audible) and sample the
-    output meters of up to 15 `tracks` plus Main together. Needs a stopped transport, no recording.
-    Returns an operation: poll live_get_operation. ready = result.measurement; failed =
-    result.rejected (wrong start, user change, too few samples). Restores playhead, launch point
-    and loop. Samples Live's 0..1 meter positions at ~10 Hz, not dB."""
+    output meters of up to 15 `tracks` plus Main together. Or `sections` [[start, end], ...]
+    (<= 120 s), played in turn. Needs a stopped transport, no recording.
+    Returns an operation: poll live_get_operation. ready = result.measurement(s): peak and mean
+    per track, timeline=true adds levels over time; failed = result.rejected. Restores playhead,
+    launch point and loop. Samples Live's 0..1 meters at ~10 Hz; *_db_approx estimates."""
+    if (sections is None) == (start is None or end is None):
+        raise Invalid("give start and end, or sections")
     session = _call("session_info")
     tempo = session["tempo"]
-    seconds = (end - start) * 60.0 / tempo
-    if seconds > MAX_METER_SECONDS:
-        raise Invalid(
-            f"the range is {seconds:.1f} s at {tempo:g} BPM; at most {MAX_METER_SECONDS:g} s, "
-            f"which is {int(tempo * MAX_METER_SECONDS / 60)} whole beats at this tempo"
-        )
-    params = {"start": start, "end": end, "tracks": tracks or [], "min_samples": min_samples}
+    spans = [(start, end)] if sections is None else sections
+    for a, b in spans:
+        seconds = (b - a) * 60.0 / tempo
+        if seconds > MAX_METER_SECONDS:
+            raise Invalid(
+                f"the range is {seconds:.1f} s at {tempo:g} BPM; at most {MAX_METER_SECONDS:g} s, "
+                f"which is {int(tempo * MAX_METER_SECONDS / 60)} whole beats at this tempo"
+            )
+    params: dict = {"tracks": tracks or [], "min_samples": min_samples}
+    if sections is None:
+        params.update(start=start, end=end)
+    else:
+        params["sections"] = [{"start": a, "end": b} for a, b in sections]
+    if timeline:
+        params["timeline"] = True
     return _call("meter_range", {**params, "generation": session["generation"]})
 
 

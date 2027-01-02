@@ -345,7 +345,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Delete tracks, returns, scenes, clips or devices (mixed). Every target needs\nexpect_name; a human confirms the objects read from Live. Children are deleted before\nparents; no rollback.",
+  "description": "Delete tracks, returns, scenes, clips or devices (mixed). Every target needs\nexpect_name; a human confirms the objects read from Live, except MIDI clips and device-free\ntracks this server made and nobody changed. Children go before parents; no rollback.",
   "inputSchema": {
    "$defs": {
     "ClipAddr": {

@@ -205,7 +205,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Write Session-clip automation: optional clear, delete_range [start,end], then steps\n[{time,length,value}] and ramps [{start,end,from,to,steps}] (value in the parameter's\nraw min..max). Alternatively points [{time,value}] (2-3, increasing) creates linear\nsegments over the full clip (requires clear=true); a middle point tunes the shape.\nLive retains coincident boundary guard\nevents. No native Bezier curvature setter exists. Points cannot mix with steps/ramps.\nReadback samples and actual event counts per item.",
+  "description": "Write Session-clip automation (Arrangement: then live_create_arrangement_clips\nfrom_session): optional clear, delete_range [start,end], then steps [{time,length,value}]\nand ramps [{start,end,from,to,steps}] (value in the parameter's raw min..max).\nAlternatively points [{time,value}] (2-3, increasing) creates linear segments over the full\nclip (requires clear=true); a middle point tunes the shape.\nLive retains coincident boundary guard events. No native Bezier curvature setter exists.\nPoints cannot mix with steps/ramps.\nReadback samples and actual event counts per item.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {

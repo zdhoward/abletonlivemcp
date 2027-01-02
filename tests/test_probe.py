@@ -48,7 +48,7 @@ def dispatcher(dev=True, writable=True):
 
 
 def test_fixed_table_is_classified_and_never_an_mcp_tool():
-    assert len(dom_probe.PROBES) == 25 and "P-21" not in dom_probe.PROBES
+    assert len(dom_probe.PROBES) == 26 and "P-21" not in dom_probe.PROBES
     reads = {pid for pid, (_r, kind) in dom_probe.PROBES.items() if kind == "read"}
     assert reads == {"P-01", "P-23"}
     assert safety.CLASSIFICATION["probe_run"] == "write" and safety.TARGETS["probe_run"] == ()

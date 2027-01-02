@@ -47,6 +47,7 @@
 !/scripts/check_windows_installer.ps1
 !/scripts/proof_contract.py
 !/scripts/live_harness.py
+!/scripts/mcp_call.py
 !/scripts/live_v2_final.py
 !/scripts/live_final_cleanup.py
 !/scripts/live_probe_run.py

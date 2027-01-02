@@ -51,13 +51,15 @@ SAFETY = """\
 """
 
 LIMITS = """\
-# Known Live 12.2 limits
+# Known limits (Live 12.2 to 12.4)
 - No native macro-mapping API: map macros by hand (right-click a parameter > Map to Macro, or
   Cmd/Ctrl+M mapping mode).
 - Devices cannot be duplicated (P-01); plugin/third-party browser items load only when installed.
-- Arrangement automation, some audio-clip and warp-marker edits, and some cue operations return
-  `refused:unsupported`; read `capabilities` in live_hello for each reason.
-- Bridge calls cost ~0.9 s each: prefer batched reads and writes.
+- Arrangement clips have no envelope in the Live API. Automate a Session clip, then copy it with
+  live_create_arrangement_clips from_session; it becomes track automation.
+- Some audio-clip, warp-marker and cue edits return `refused:unsupported`; `capability_report` in
+  live_hello gives each reason.
+- Bridge calls cost ~0.1 s each; batched writes are still one undo step instead of many.
 - Loading devices is asynchronous: poll live_get_operation; never start a second load for the
   same item while one is pending or unknown.
 """
@@ -149,7 +151,7 @@ def register(server) -> None:
         "Live version, enabled toolsets and per-capability support with reasons.",
     )
     def capabilities() -> str:
-        return _call_tool(server, "live_hello")
+        return _call_tool(server, "live_hello", detail=True)
 
     @resource("docs://engineering", "Mixing terms", "Engineering terms in Live.", "text/markdown")
     def engineering_terms():
@@ -165,7 +167,7 @@ def register(server) -> None:
     def safety() -> str:
         return SAFETY
 
-    @resource("docs://limits", "Known limits", "What Live 12.2 cannot do.", "text/markdown")
+    @resource("docs://limits", "Known limits", "What the Live API cannot do.", "text/markdown")
     def limits() -> str:
         return LIMITS
 

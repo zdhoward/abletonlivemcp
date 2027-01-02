@@ -88,6 +88,7 @@ class Hello(TypedDict):
     diagnostics: Row
     capabilities: Row
     capability_report: dict[str, Row]
+    capability_counts: Row
     toolsets: Toolsets
 
 
@@ -476,6 +477,7 @@ class MeterRange(TypedDict):
     operation: Row
     units: str
     tracks: list[Any]
+    skipped: NotRequired[list[Row]]
     seconds: float
 
 

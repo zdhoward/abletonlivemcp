@@ -146,9 +146,13 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
-  "description": "Handshake: protocol, Live version, build id, variant, generation, read_only and\ndev_probes (bridge config, re-read per call), dialogs and CPU,\ncapability_report (supported/unverified/disabled/unsupported per ability) and toolsets.\nscript: the Remote Script's version and build vs this host's; warning when they differ.\nCall first. Optional term maps mixing vocabulary (e.g. mix bus) to Live functions.",
+  "description": "Handshake: protocol, Live version, build id, variant, generation, read_only and\ndev_probes, dialogs, CPU, toolsets, capability_report: the abilities that refuse\n(detail=true: all). script: its build vs this host's; warning when they differ.\nCall first. Optional term maps mixing vocabulary (e.g. mix bus) to Live functions.",
   "inputSchema": {
    "properties": {
+    "detail": {
+     "default": false,
+     "type": "boolean"
+    },
     "term": {
      "maxLength": 100,
      "type": "string"
@@ -226,6 +230,10 @@
      "additionalProperties": true,
      "type": "object"
     },
+    "capability_counts": {
+     "additionalProperties": true,
+     "type": "object"
+    },
     "capability_report": {
      "additionalProperties": {
       "additionalProperties": true,
@@ -290,6 +298,7 @@
     "diagnostics",
     "capabilities",
     "capability_report",
+    "capability_counts",
     "toolsets"
    ],
    "type": "object"
@@ -303,7 +312,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Play beats start..end once (<= 30 s, so at most BPM / 2 beats; audible) and sample the\noutput meters of up to 15 `tracks` plus Main together. Needs a stopped transport, no recording.\nReturns an operation: poll live_get_operation. ready = result.measurement; failed =\nresult.rejected (wrong start, user change, too few samples). Restores playhead, launch point\nand loop. Samples Live's 0..1 meter positions at ~10 Hz, not dB.",
+  "description": "Play beats start..end once (<= 30 s, so at most BPM / 2 beats; audible) and sample the\noutput meters of up to 15 `tracks` plus Main together. Or `sections` [[start, end], ...]\n(<= 120 s), played in turn. Needs a stopped transport, no recording.\nReturns an operation: poll live_get_operation. ready = result.measurement(s): peak and mean\nper track, timeline=true adds levels over time; failed = result.rejected. Restores playhead,\nlaunch point and loop. Samples Live's 0..1 meters at ~10 Hz; *_db_approx estimates.",
   "inputSchema": {
    "properties": {
     "end": {
@@ -316,9 +325,26 @@
      "minimum": 2,
      "type": "integer"
     },
+    "sections": {
+     "items": {
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+     },
+     "maxItems": 24,
+     "minItems": 1,
+     "type": "array"
+    },
     "start": {
      "minimum": 0,
      "type": "number"
+    },
+    "timeline": {
+     "default": false,
+     "type": "boolean"
     },
     "tracks": {
      "items": {
@@ -338,10 +364,6 @@
      "type": "array"
     }
    },
-   "required": [
-    "start",
-    "end"
-   ],
    "type": "object"
   },
   "name": "live_meter_range",
@@ -354,6 +376,13 @@
     },
     "seconds": {
      "type": "number"
+    },
+    "skipped": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "type": "array"
     },
     "tracks": {
      "items": {},

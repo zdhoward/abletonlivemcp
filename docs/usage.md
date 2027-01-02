@@ -30,8 +30,9 @@ You can instead add `"toolsets": "drums,racks"` to your existing private bridge 
 The environment takes precedence. Both are read when the server starts; open a new
 client session so the client refreshes its tool list. Unknown toolset names stop startup.
 
-`live_hello` reports enabled toolsets and capabilities. Capabilities vary by object and
-Live version. A tool's presence does not mean every action is supported. See
+`live_hello` reports enabled toolsets and the actions that refuse, with the reason. Add
+`detail=true` for every capability and its evidence. Capabilities vary by object and Live
+version. A tool's presence does not mean every action is supported. See
 [known limits](validation.md#known-limits).
 
 ## Translate mixing terms
@@ -117,8 +118,19 @@ See [permissions](permissions.md) for privacy and access details.
 With playback stopped, call `live_meter_range(start=32, end=48, tracks=[2, 4])` using
 zero-based beats. This starts audible playback. One call takes up to 15 tracks plus Main,
 which is always included, and up to 30 seconds. In beats that is half the tempo, such as
-60 beats at 120 BPM. Poll `live_get_operation` and use the measurement only when ready. Check the reported coverage and restoration. Meter positions
-are sampled about ten times per second and can miss transients.
+60 beats at 120 BPM. Poll `live_get_operation` and use the measurement only when ready.
+Check the reported coverage and restoration.
+
+To compare parts of a song, pass `sections=[[32, 48], [96, 112]]` instead of `start` and `end`:
+up to 24 ranges and 120 seconds in all, played one after another. Each track returns its peak
+and mean. Add `timeline=true` for the levels over time. Tracks without audio output are listed
+under `skipped` in the first reply.
+
+`peak_db_approx` and `mean_db_approx` convert Live's 0 to 1 meter position with
+`76 x position - 70`, measured with a sine on Live 12.4.17 from -60 to 0 dBFS. Meters are
+sampled about ten times per second. Steady sound reads within about 0.1 dB, but short hits can
+be missed and read several dB low. A section can also start with the tail of the one before it.
+Use `live_analyze_section` when you need exact levels.
 
 For waveform measurements, install the audio extra with `pip install -e ".[audio]"` from
 this checkout and enable `monitoring`. Choose either source in the MCP server environment.
@@ -147,7 +159,7 @@ at the tap. They cannot identify the patch or verify the MIDI input.
 ## Assign a clip groove
 
 Read `live_get_session(include=["groove"])` for the first 64 Groove Pool entries and
-`groove_amount` (1.0 means 100%). Check `clip.groove` in `live_hello`. Use the current
+`groove_amount` (1.0 means 100%). Use the current
 zero-based index and exact entry name. For example, with a separate hats clip and
 a matching entry in the Set, pass these arguments to `live_set_clips`.
 
@@ -233,8 +245,14 @@ becomes track automation on the Arrangement. Call
 
 Automation accepts `points: [{"time":0,"value":0},{"time":16,"value":1}]` (two or three
 points, linear segments; requires `clear:true` and spans the whole clip) or `steps`.
-Shape curves in Live. Direct timeline envelope reads/writes and arrangement clip
-move/split/take-lane edits are unavailable.
+Shape curves in Live.
+
+Live gives scripts no envelope on an Arrangement clip, so this Session route is the way to
+write track automation such as volume moves. To automate a part that is already on the
+timeline, create a Session clip with the same notes and the envelope, then place it over the
+old clip with `replace: true`, which asks for confirmation. Notes copied this way lose MPE
+expression, so keep the original when it has any. Arrangement clip move, split and take-lane
+edits are unavailable.
 
 From a source checkout with the package installed, run the
 [filter sweep example](../examples/filter_sweep_buildup.py):

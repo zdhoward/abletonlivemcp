@@ -134,8 +134,10 @@ def test_browser_list_and_path(env):
     assert names == ["Reverb", "Dynamics"]
     inner = d("browser_list", {"root": "audio_effects", "path": ["Dynamics"]})["items"]
     assert [i["name"] for i in inner] == ["Compressor", "Limiter"]
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="'Nope'; there: 'Reverb', 'Dynamics'"):
         d("browser_list", {"root": "audio_effects", "path": ["Nope"]})
+    with pytest.raises(ValueError, match="; similar: 'Compressor'$"):
+        d("browser_list", {"root": "audio_effects", "path": ["Dynamics", "Glue Compressor"]})
     with pytest.raises(ValueError):
         d("browser_list", {"root": "bogus"})
 
@@ -375,8 +377,8 @@ def test_entry_point_tick_and_disconnect_wiring(env):
             calls.append(f"log:{message}")
 
     class Server:
-        def drain(self):
-            calls.append("server.drain")
+        def pump(self):
+            calls.append("server.pump")
 
         def stop(self):
             calls.append("server.stop")
@@ -390,7 +392,7 @@ def test_entry_point_tick_and_disconnect_wiring(env):
     for _ in range(2):  # empty request queue: only update_display runs
         entry.update_display()
     print("\nupdate_display order:", calls)
-    assert calls == ["super.update_display", "server.drain", "operations.tick"] * 2
+    assert calls == ["super.update_display", "server.pump", "operations.tick"] * 2
     assert d("operation", {"operation": op["operation"]})["state"] == "ready"
     # a second load goes pending, then disconnect invalidates it and stops later ticks
     audio.devices.clear()
