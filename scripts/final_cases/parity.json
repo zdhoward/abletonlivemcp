@@ -1,0 +1,65 @@
+[
+  {
+    "id": "compose-notes",
+    "phase": "musical_edits",
+    "needs": ["clips-create-set-get"],
+    "tools": ["live_compose_notes", "live_transform_notes", "live_analyze_harmony"],
+    "steps": [
+      {"tool": "live_compose_notes",
+       "args": {"kind": "chords", "chords": ["Am7", "F"], "beats_per_chord": 2}},
+      {"tool": "live_transform_notes",
+       "args": {"clip": {"track": "${fx.applied.0.track}", "scene": 0},
+                "steps": [{"op": "quantize", "grid": 0.25}]}},
+      {"tool": "live_analyze_harmony",
+       "args": {"clips": [{"track": "${fx.applied.0.track}", "scene": 0}]}}
+    ]
+  },
+  {
+    "id": "arrangement-timeline-refusals",
+    "phase": "arrangement_control",
+    "needs": ["arrangement-clips"],
+    "tools": ["live_copy_arrangement", "live_record_automation", "live_bounce"],
+    "steps": [
+      {"tool": "live_copy_arrangement", "expect": "refused",
+       "args": {"tracks": ["${fx.applied.0.track}"], "start": 0, "end": 4, "to": 2}},
+      {"tool": "live_record_automation", "expect": "refused",
+       "args": {"start": 4, "end": 2,
+                "targets": [{"track": "${fx.applied.0.track}", "parameter": {"mixer": "volume"},
+                             "points": [{"time": 2, "value": 0.5}]}]}},
+      {"tool": "live_bounce", "expect": "refused", "args": {"start": 4, "end": 2}}
+    ]
+  },
+  {
+    "id": "objects-read-edit",
+    "phase": "musical_edits",
+    "needs": ["clips-fixture"],
+    "tools": ["live_get_object", "live_edit_object"],
+    "steps": [
+      {"tool": "live_get_object", "args": {"path": "song", "properties": ["tempo"]}},
+      {"tool": "live_edit_object", "expect": "refused", "args": {"path": "song"}}
+    ]
+  },
+  {
+    "id": "snapshots-list",
+    "phase": "offline_mcp",
+    "tools": ["live_snapshot", "live_recall_snapshot"],
+    "steps": [
+      {"tool": "live_snapshot", "args": {"action": "list"}},
+      {"tool": "live_recall_snapshot", "expect": "refused",
+       "args": {"name": "ALMCP-FINAL missing"}}
+    ]
+  },
+  {
+    "id": "serum-refused-without-roots",
+    "phase": "offline_mcp",
+    "tools": ["live_find_serum_presets", "live_get_serum_preset", "live_write_serum_preset"],
+    "steps": [
+      {"tool": "live_find_serum_presets", "expect": "refused", "args": {"query": "bass"}},
+      {"tool": "live_get_serum_preset", "expect": "refused",
+       "args": {"file": "C:/almcp-final/missing.SerumPreset"}},
+      {"tool": "live_write_serum_preset", "expect": "refused",
+       "args": {"source": "C:/almcp-final/missing.SerumPreset",
+                "file": "C:/almcp-final/copy.SerumPreset", "changes": {}}}
+    ]
+  }
+]

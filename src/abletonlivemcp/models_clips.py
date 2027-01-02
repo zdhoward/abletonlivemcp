@@ -177,6 +177,8 @@ class ArrangementEdit(ClipFields):
     clip: ArrangementClipAddr
     expect_name: ExpectName | None = None
     move_to: Beats | None = None
+    to_track: Index | None = None
+    end_at: Beats | None = None
     split_at: Beats | None = None
 
 
@@ -222,23 +224,42 @@ class Breakpoint(Model):
     value: float
 
 
+class Shape(Model):
+    """`ramp` goes low to high once (bend -10..10 curves it); waves repeat every `cycle` beats,
+    starting at `phase` (0..1) of the cycle."""
+
+    kind: Literal["ramp", "sine", "triangle", "saw_up", "saw_down", "square"]
+    low: float
+    high: float
+    cycle: Annotated[float, Field(gt=0, le=1024)] | None = None
+    phase: Annotated[float, Field(ge=0, le=1)] = 0.0
+    bend: Annotated[float, Field(ge=-10, le=10)] = 0.0
+
+
+class ClipShape(Shape):
+    start: Beats
+    end: Beats
+
+
 class AutomationEdit(Model):
     clip: ClipRef
     parameter: AutoParam
     steps: Annotated[list[Step], Field(max_length=512)] | None = None
     ramps: Annotated[list[Ramp], Field(max_length=16)] | None = None
     points: Annotated[list[Breakpoint], Field(min_length=2, max_length=3)] | None = None
+    shape: ClipShape | None = None
     delete_range: Span | None = None
     clear: bool = False
 
 
 class AutomationTake(Model):
-    """One parameter's moves: hold each point's value until the next, or ramp=true to glide."""
+    """One parameter's moves: `points` held until the next (ramp=true glides), or a `shape`."""
 
     track: TrackSel
     parameter: AutoParam
-    points: Annotated[list[Breakpoint], Field(min_length=1, max_length=64)]
+    points: Annotated[list[Breakpoint], Field(min_length=1, max_length=512)] | None = None
     ramp: bool = False
+    shape: Shape | None = None
 
 
 # ---- audio editing ----------------------------------------------------------------------------

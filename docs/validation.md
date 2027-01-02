@@ -16,14 +16,17 @@ disposable Set that was never saved. This covers the changes below, not the full
   selected track was connected. A pan, a send and a compressor threshold also recorded and
   read back.
 - **Arrangement edits (P-19).** The probe's clip create, trim, delete, duplicate and take-lane
-  steps caused no crash. Live still has no call that splits a clip. The move, split and
-  take-lane tools are not built.
+  steps caused no crash. Live has no call that splits a clip, so `live_edit_arrangement_clips`
+  copies and trims. Split, move, resize and range copy read back as asked.
 - **Deleting without the form.** An unchanged Session clip, Arrangement clip and track made by
   the server were deleted. A clip with an envelope, a track with automation, a track with
   a device and a track the server did not make all kept the form.
 - **Meters.** A 997 Hz sine from -60 to 0 dBFS gave `dB = 76 x position - 70` within about
   0.1 dB. Drum-like audio read within about 0.5 dB when a sample caught the hit and up to
   several dB low when it did not. A three-section call restored the playhead.
+- **New tools.** Bounce, snapshots, the object tools, device duplication, side-chain, Looper,
+  Simpler actions and automation shapes each ran and read back. Loading a written Serum
+  copy in Serum was not tried.
 - **Also read back.** An instrument load on a MIDI track, a groove assignment, `jump_by`,
   `continue`, and a loop ending exactly at the end of the song. A loop past the end refused.
 
@@ -304,8 +307,9 @@ tests and Ruff passed. Server wheel and Remote Script were reinstalled before th
 - Custom drum-pad browser loading/building and pad copying refuse unsupported. Stock kit
   loading, pad reads/mute, rack macro edits and nested Simpler edits were exercised.
 - Plugin preset selection depends on the plugin and exposed API; the tested unsupported path refuses.
-- Arrangement clip split, move and take-lane writes are not built. Arrangement automation is
-  written through a Session clip. Direct envelope reads and writes refuse.
+- Arrangement clip moves and copies leave track automation behind. Arrangement automation is
+  recorded with `live_record_automation` or written through a Session clip. Direct envelope
+  reads and writes refuse. Take lanes have no dedicated tool.
 - Native browser Collections cannot be written; organization uses local labels and track properties.
 - Save and reopen is not qualified by this server. The Live 12.2 API dump
   (`docs/data/live-12.2-api.json`) has no member that saves a Set to a path or opens one

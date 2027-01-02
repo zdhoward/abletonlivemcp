@@ -1,0 +1,161 @@
+[
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Set `properties` of, or call one `function` on, any object of Live (path as in\nlive_get_object). An argument that is a Live object is {\"path\": \"song tracks 1\"}. Nothing\nchecks what a function does: prefer the dedicated tools, and read the signature first.\nNames that delete, clear, undo or answer dialogs refuse. Needs the edit, transport and\ndelete permissions.",
+  "inputSchema": {
+   "properties": {
+    "args": {
+     "items": {},
+     "maxItems": 16,
+     "type": "array"
+    },
+    "function": {
+     "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+     "type": "string"
+    },
+    "path": {
+     "maxLength": 512,
+     "minLength": 3,
+     "type": "string"
+    },
+    "properties": {
+     "patternProperties": {
+      "^[A-Za-z][A-Za-z0-9_]{0,63}$": {}
+     },
+     "type": "object"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "live_edit_object",
+  "outputSchema": {
+   "$defs": {
+    "ObjectEdit": {
+     "additionalProperties": true,
+     "properties": {
+      "function": {
+       "type": "string"
+      },
+      "results": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "returned": {},
+      "status": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/ObjectEdit"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Edit object"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read any object of Live by path, for what no other tool covers. Paths start with song or\napp and follow properties and list indices: \"song tracks 0 devices 1\", \"song view\". Give\nthe `properties` to read, or describe=true to list every member with its value and the\nfunctions with Live's own signatures.",
+  "inputSchema": {
+   "properties": {
+    "describe": {
+     "default": false,
+     "type": "boolean"
+    },
+    "path": {
+     "maxLength": 512,
+     "minLength": 3,
+     "type": "string"
+    },
+    "properties": {
+     "items": {
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+      "type": "string"
+     },
+     "maxItems": 64,
+     "type": "array"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "live_get_object",
+  "outputSchema": {
+   "$defs": {
+    "LiveObject": {
+     "additionalProperties": true,
+     "properties": {
+      "functions": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "members": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "properties": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": {
+       "type": "string"
+      },
+      "value": {}
+     },
+     "required": [
+      "type",
+      "value"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/LiveObject"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Get object"
+ }
+]

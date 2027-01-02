@@ -78,9 +78,11 @@ import time
 from types import SimpleNamespace
 
 from . import (
+    dom_arrange,
     dom_arrangement,
     dom_automation,
     dom_autorecord,
+    dom_bounce,
     dom_browser,
     dom_clips,
     dom_common,
@@ -91,6 +93,7 @@ from . import (
     dom_labels,
     dom_meter,
     dom_notes,
+    dom_objects,
     dom_probe,
     dom_racks,
     dom_recording,
@@ -131,9 +134,11 @@ DOMAINS = (
     dom_browser,
     dom_drums,
     dom_racks,
+    dom_arrange,
     dom_arrangement,
     dom_automation,
     dom_autorecord,
+    dom_bounce,
     dom_recording,
     dom_editing,
     dom_song,
@@ -141,6 +146,7 @@ DOMAINS = (
     dom_devx,
     dom_labels,
     dom_meter,
+    dom_objects,
     dom_probe,
 )
 # Executed by the gate itself (handlers.make_dispatch), never by a domain handler.
@@ -325,6 +331,7 @@ DELETING = {
     "create_clips": lambda p: flagged(p, "targets", "replace"),
     "create_arrangement_clips": lambda p: flagged(p, "targets", "replace"),
     "set_cue_points": lambda p: _any_item(p, "cues", "action", "delete"),
+    "set_device_extras": lambda p: p.get("looper") == "clear",
 }
 
 
@@ -339,7 +346,9 @@ def method_permissions(method, params=None):
         "view", "select",
     }:
         return frozenset({"transport"})
-    if method == "record_automation":
+    if method == "object_edit":  # nothing says what a call does, so it needs them all
+        return frozenset({"edit", "transport", "delete"})
+    if method in {"record_automation", "bounce"}:
         return frozenset({"edit", "transport"})
     test = DELETING.get(method)
     if test is not None and test(params or {}):

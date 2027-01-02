@@ -205,7 +205,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Write Arrangement track automation (volume, pan, sends, device parameters) over existing\nclips by playing beats start..end once (<= 30 s, audible) and recording the moves. Each\ntarget holds its points' values [{time,value}] (song beats, raw min..max), or glides between\nthem with ramp=true; at `end` the parameter goes back to what it was. Needs a stopped\ntransport and no armed track. Steps land up to ~0.1 s early. Returns an operation: poll\nlive_get_operation. Restores playhead, loop and record switches.",
+  "description": "Write Arrangement track automation (volume, pan, sends, device parameters) over existing\nclips by playing beats start..end once (<= 30 s, audible) and recording the moves. Each\ntarget holds its points' values [{time,value}] (song beats, raw min..max), glides between\nthem with ramp=true, or follows a shape {kind,low,high,cycle} (ramp, sine, triangle, saw,\nsquare) over the range; at `end` the parameter goes back to what it was. Needs a stopped\ntransport and no armed track. Steps land up to ~0.1 s early. Returns an operation: poll\nlive_get_operation. Restores playhead, loop and record switches.",
   "inputSchema": {
    "$defs": {
     "AutoParam": {
@@ -267,13 +267,16 @@
        "items": {
         "$ref": "#/$defs/Breakpoint"
        },
-       "maxItems": 64,
+       "maxItems": 512,
        "minItems": 1,
        "type": "array"
       },
       "ramp": {
        "default": false,
        "type": "boolean"
+      },
+      "shape": {
+       "$ref": "#/$defs/Shape"
       },
       "track": {
        "anyOf": [
@@ -291,8 +294,7 @@
      },
      "required": [
       "track",
-      "parameter",
-      "points"
+      "parameter"
      ],
      "type": "object"
     },
@@ -311,6 +313,51 @@
      "required": [
       "time",
       "value"
+     ],
+     "type": "object"
+    },
+    "Shape": {
+     "additionalProperties": false,
+     "properties": {
+      "bend": {
+       "default": 0.0,
+       "maximum": 10,
+       "minimum": -10,
+       "type": "number"
+      },
+      "cycle": {
+       "exclusiveMinimum": 0,
+       "maximum": 1024,
+       "type": "number"
+      },
+      "high": {
+       "type": "number"
+      },
+      "kind": {
+       "enum": [
+        "ramp",
+        "sine",
+        "triangle",
+        "saw_up",
+        "saw_down",
+        "square"
+       ],
+       "type": "string"
+      },
+      "low": {
+       "type": "number"
+      },
+      "phase": {
+       "default": 0.0,
+       "maximum": 1,
+       "minimum": 0,
+       "type": "number"
+      }
+     },
+     "required": [
+      "kind",
+      "low",
+      "high"
      ],
      "type": "object"
     }
@@ -381,7 +428,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Write Session-clip automation (Arrangement: then live_create_arrangement_clips\nfrom_session): optional clear, delete_range [start,end], then steps [{time,length,value}]\nand ramps [{start,end,from,to,steps}] (value in the parameter's raw min..max).\nAlternatively points [{time,value}] (2-3, increasing) creates linear segments over the full\nclip (requires clear=true); a middle point tunes the shape.\nLive retains coincident boundary guard events. No native Bezier curvature setter exists.\nPoints cannot mix with steps/ramps.\nReadback samples and actual event counts per item.",
+  "description": "Write Session-clip automation (Arrangement: live_record_automation): optional clear,\ndelete_range [start,end], then steps [{time,length,value}], ramps [{start,end,from,to,steps}]\nor a shape {kind,low,high,cycle,start,end} (values in the parameter's raw min..max).\nAlternatively points [{time,value}] (2-3, increasing) creates linear segments over the full\nclip (requires clear=true); a middle point tunes the shape.\nLive retains coincident boundary guard events. No native Bezier curvature setter exists.\nPoints cannot mix with steps/ramps.\nReadback samples and actual event counts per item.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {
@@ -506,6 +553,9 @@
        "maxItems": 16,
        "type": "array"
       },
+      "shape": {
+       "$ref": "#/$defs/ClipShape"
+      },
       "steps": {
        "items": {
         "$ref": "#/$defs/Step"
@@ -561,6 +611,63 @@
      "required": [
       "track",
       "scene"
+     ],
+     "type": "object"
+    },
+    "ClipShape": {
+     "additionalProperties": false,
+     "properties": {
+      "bend": {
+       "default": 0.0,
+       "maximum": 10,
+       "minimum": -10,
+       "type": "number"
+      },
+      "cycle": {
+       "exclusiveMinimum": 0,
+       "maximum": 1024,
+       "type": "number"
+      },
+      "end": {
+       "maximum": 16384,
+       "minimum": 0,
+       "type": "number"
+      },
+      "high": {
+       "type": "number"
+      },
+      "kind": {
+       "enum": [
+        "ramp",
+        "sine",
+        "triangle",
+        "saw_up",
+        "saw_down",
+        "square"
+       ],
+       "type": "string"
+      },
+      "low": {
+       "type": "number"
+      },
+      "phase": {
+       "default": 0.0,
+       "maximum": 1,
+       "minimum": 0,
+       "type": "number"
+      },
+      "start": {
+       "maximum": 16384,
+       "minimum": 0,
+       "type": "number"
+      }
+     },
+     "required": [
+      "kind",
+      "low",
+      "high",
+      "start",
+      "end"
      ],
      "type": "object"
     },

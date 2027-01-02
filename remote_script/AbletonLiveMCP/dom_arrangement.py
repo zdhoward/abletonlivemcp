@@ -26,7 +26,6 @@ from .dom_clips import (
 )
 from .dom_common import (
     BATCH_LIMIT,
-    DISABLED,
     READ,
     SUPPORTED,
     UNVERIFIED,
@@ -48,10 +47,6 @@ from .dom_common import (
 
 CAPABILITIES = {
     "arrangement.create_clip": (SUPPORTED, "P-08: Track.create_midi_clip/create_audio_clip"),
-    "arrangement.split": (DISABLED, "not built: Live has no split call (P-19)"),
-    "arrangement.move": (
-        DISABLED, "not built: crash risk on Live 12.2; P-19 ran it on 12.4.17 without a crash"
-    ),
     "cue.edit": (UNVERIFIED, "asynchronous seek/observe/toggle; P-16 unrun"),
 }
 
@@ -419,7 +414,7 @@ class _Kind:
 
 def edit_arrangement_clips(ctx, p, t):
     """Field edits on arrangement clips (markers/loop widen-then-narrow, name, colour, mute and
-    the audio fields). move_to/split_at/take-lane edits are not built; delete goes
+    the audio fields). Moving, resizing and splitting are ``arrange_clips``; delete goes
     through live_delete. With ``reversible`` (MIDI, no loop/marker edits) the reply's
     ``rollback`` holds a receipt that restores the clips."""
     items, resolved = p.get("targets"), t["targets"]
@@ -431,10 +426,6 @@ def edit_arrangement_clips(ctx, p, t):
         where = f"targets[{i}]"
         if resolved[i].path[-1][0] != "arr_clip":
             raise Invalid(f"{where}: must be an arrangement clip reference")
-        if item.get("move_to") is not None:
-            require(ctx, "arrangement.move")
-        if item.get("split_at") is not None:
-            require(ctx, "arrangement.split")
         if any(n[0] == "take_lane" for n in resolved[i].path):
             require(ctx, "arrangement.take_lanes")
         clip = resolved[i].obj

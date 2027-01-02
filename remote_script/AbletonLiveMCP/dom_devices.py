@@ -43,6 +43,7 @@ CAPABILITIES = {
     "device.move_into_chain": (UNVERIFIED, "P-04 had no rack fixture"),
     "device.move_out_of_chain": (UNVERIFIED, "P-04 had no rack fixture"),
     "device.delete": (UNVERIFIED, "P-24: Track/Chain.delete_device not observed yet"),
+    "device.duplicate": (SUPPORTED, "Track/Chain.duplicate_device (12.4)"),
     "param.reset": (SUPPORTED, "P-27: default_value read for unquantized parameters"),
     "param.re_enable_automation": (UNVERIFIED, "DeviceParameter.re_enable_automation not probed"),
 }
@@ -498,6 +499,29 @@ def delete_devices(ctx, p, t):
     return receipt
 
 
+def duplicate_devices(ctx, _p, t):
+    """``targets: [{kind: "device", ref, expect_name}]``: each copy lands right after its source."""
+    resolved = list(enumerate(t["targets"]))
+    for _i, r in resolved:
+        parent = r.path[-2][1]
+        require(ctx, "device.duplicate", ((parent, "duplicate_device"),))
+
+    def write(entry):
+        index, r = entry
+        parent = r.path[-2][1]
+        at = position_of(parent.devices, r.obj)
+        count = len(parent.devices)
+        parent.duplicate_device(at)
+        if len(parent.devices) != count + 1:
+            raise RuntimeError("Live did not add a copy")
+        return {"index": index, "device": at + 1, "name": parent.devices[at + 1].name}
+
+    # Front to back, so that the reported places stay right.
+    return run_writes(
+        sorted(resolved, key=lambda e: position_of(e[1].path[-2][1].devices, e[1].obj)), write
+    )
+
+
 CLASS_MEMBERS = {"rack.insert_chain": ("RackDevice", "RackDevice", "insert_chain")}
 
 
@@ -542,4 +566,5 @@ METHODS = {
     "set_devices": (set_devices, WRITE, (("targets", "ref", "device"),)),
     "move_device": (move_device, WRITE, (("targets", "ref", ANY_KIND),)),
     "delete_devices": (delete_devices, WRITE, (("targets", "ref", "device"),)),
+    "duplicate_devices": (duplicate_devices, WRITE, (("targets", "ref", "device"),)),
 }

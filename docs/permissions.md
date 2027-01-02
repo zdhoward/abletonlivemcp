@@ -19,7 +19,7 @@ to false enables only the listed capabilities:
 | --- | --- |
 | `transport` | Playback, range metering, section analysis, launches, selection, and view changes |
 | `edit` | Track/clip/device edits, recording, chain builds, and undo/redo |
-| `files` | MIDI export and new Vital preset copies. MIDI import also requires `edit` |
+| `files` | MIDI export and new Vital and Serum preset copies. MIDI import also requires `edit` |
 | `delete` | Deletion. A person confirms it in a form, except for unchanged objects the server made (see below) |
 
 `live_revert_arrangement_clips` needs `edit` and fresh confirmation. Removing created
@@ -36,7 +36,7 @@ Enable Metrics Only before Stream to send measurements and timing without audio 
 Other local programs can receive or spoof this traffic. Turn Stream off after use.
 
 MIDI file roots grant no audio or preset access. Vital reads and copies are confined to
-`ABLETONLIVEMCP_VITAL_ROOTS`. Mix planning is read-only. Applying a chain or creating
+`ABLETONLIVEMCP_VITAL_ROOTS`, Serum files to `ABLETONLIVEMCP_SERUM_ROOTS`. Mix planning is read-only. Applying a chain or creating
 a seed-based group requires `edit`, including the group tool's preview.
 
 `delete` covers `live_delete` and every call that deletes as part of another tool: cue deletes

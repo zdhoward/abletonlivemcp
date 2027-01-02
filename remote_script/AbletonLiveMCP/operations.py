@@ -161,7 +161,7 @@ class Task:
 MAX_TASK_TIMEOUT = 10.0
 MAX_POLL_IDS = 16
 # They own the playhead while they run.
-TRANSPORT_TASKS = ("meter_range", "record_automation", "cue_points", "record:")
+TRANSPORT_TASKS = ("meter_range", "record_automation", "cue_points", "record:", "bounce")
 
 
 class Operations:

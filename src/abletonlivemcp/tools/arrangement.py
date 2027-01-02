@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from ..errors import Invalid
-from ..models import ResponseFormat, TrackSel
+from ..models import Index, ResponseFormat, TrackSel
 from ..models_clips import (
     ArrangementEdit,
     CueAdd,
@@ -105,9 +105,8 @@ def live_create_arrangement_clips(
     clips: list[NewArrangementClip], reversible: bool = False
 ) -> dict:
     """New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;
-    placed after the track's last clip), or from_session (scene index on the same track;
-    copies notes and Session automation to the timeline: the way to write Arrangement
-    automation). Overlaps refuse. replace=True deletes only clips wholly
+    placed after the track's last clip), or from_session (scene index on the same track).
+    Overlaps refuse. replace=True deletes only clips wholly
     inside the destination span (needs the local delete permission and your confirmation).
     Take lanes refuse. reversible=True (MIDI only) returns rollback.receipt for
     live_revert_arrangement_clips."""
@@ -183,12 +182,63 @@ def live_revert_arrangement_clips(receipt: RollbackReceipt) -> dict:
     return _call("delete_created_arrangement_clips", params)
 
 
+SHAPES = {"move_to", "to_track", "end_at", "split_at"}
+
+
+def _arrange(targets: list[ArrangementEdit], shaped: list[set], reversible: bool) -> dict:
+    """The move, resize and split half of live_edit_arrangement_clips."""
+    if reversible:
+        raise Invalid("moving, resizing and splitting are not reversible here; use live_undo")
+    for i, (t, keys) in enumerate(zip(targets, shaped, strict=True)):
+        if not keys or fields(t, ("clip", "expect_name")).keys() != keys:
+            raise Invalid(f"targets[{i}]: give layout (move, resize, split) or fields, not both")
+    others = [t.to_track for t in targets if t.to_track is not None]
+    refs = issue_refs(
+        [{**clip_selector(t.clip), "expect_name": t.expect_name} for t in targets]
+        + [{"kind": "track", "track": track} for track in others]
+    )
+    items = []
+    for r, t in zip(refs, targets, strict=False):
+        item = {"kind": r["kind"], "ref": r["ref"], "expect_name": r["expect_name"]}
+        item.update(fields(t, ("clip", "expect_name", "to_track")))
+        if t.to_track is not None:
+            item["other_track"] = True
+        items.append(item)
+    to_tracks = [{"ref": r["ref"]} for r in refs[len(targets) :]]
+    return _call("arrange_clips", {"targets": items, "to_tracks": to_tracks})
+
+
+@_create
+def live_copy_arrangement(
+    start: Annotated[float, Field(ge=0)],
+    end: Annotated[float, Field(gt=0)],
+    to: Annotated[float, Field(ge=0)],
+    tracks: Annotated[list[Index], Field(min_length=1, max_length=64)],
+    times: Annotated[int, Field(ge=1, le=64)] = 1,
+    to_track: Index | None = None,
+) -> dict:
+    """Copy what the `tracks` hold between beats start..end to beat `to`, `times` in a row
+    (repeat a bar, double a chorus), or one track's part onto `to_track`. Clips over an edge are
+    cut there. The destination must be free; track automation is not copied. At most 128 new
+    clips; clip_envelopes_lost marks copies Live made without their clip envelopes."""
+    ids = [*tracks, *([] if to_track is None else [to_track])]
+    refs = [{"ref": r["ref"]} for r in issue_refs([{"kind": "track", "track": i} for i in ids])]
+    params = {"start": start, "end": end, "to": to, "times": times}
+    params.update(targets=refs[: len(tracks)], to_tracks=refs[len(tracks) :])
+    return _call("copy_arrangement", params)
+
+
 @_overwrite
 def live_edit_arrangement_clips(targets: list[ArrangementEdit], reversible: bool = False) -> dict:
-    """Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips
+    """Set arrangement clip fields (as live_set_clips), or move (move_to beat and/or to_track),
+    resize (end_at) or split (split_at) clips, one of those per clip and in a call without
+    fields. Where a clip lands must be free; track automation stays where it is. Take-lane clips
     refuse. Assign groove={index, expect_name} from the Groove Pool.
-    reversible=True (MIDI clips without looping, loop, markers or groove edits) returns
+    reversible=True (MIDI clips without looping, loop, markers, groove or layout edits) returns
     rollback.receipt for live_revert_arrangement_clips."""
+    shaped = [fields(t, ("clip", "expect_name")).keys() & SHAPES for t in targets]
+    if any(shaped):
+        return _arrange(targets, shaped, reversible)
     check_clip_grooves(targets)
     refs = issue_refs([{**clip_selector(t.clip), "expect_name": t.expect_name} for t in targets])
     items = [

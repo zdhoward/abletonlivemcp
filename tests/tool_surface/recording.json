@@ -6,6 +6,103 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
+  "description": "Bounce beats start..end to WAV files: Main (the default, as `master`) and/or tracks as\nstems after their mixer. Live has no export for scripts, so the range plays once in real time\n(at most 10 min, audible) into temporary tracks that are deleted again. Needs a stopped\ntransport and no armed track. Returns an operation. When live_get_operation says ready, call\nagain with only `operation` to cut the exact range into the project's \"Bounces\" folder\n(needs the files permission and the audio extra).",
+  "inputSchema": {
+   "properties": {
+    "end": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "operation": {
+     "type": "string"
+    },
+    "start": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "tracks": {
+     "items": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
+        "type": "string"
+       }
+      ],
+      "description": "Track index, \"return:N\" or \"master\""
+     },
+     "maxItems": 16,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "name": "live_bounce",
+  "outputSchema": {
+   "$defs": {
+    "Bounce": {
+     "additionalProperties": true,
+     "properties": {
+      "files": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "operation": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "seconds": {
+       "type": "number"
+      },
+      "tracks": {
+       "items": {
+        "anyOf": [
+         {
+          "type": "integer"
+         },
+         {
+          "type": "string"
+         }
+        ]
+       },
+       "type": "array"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/Bounce"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Bounce"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
   "description": "Recording controls (unverified on Live 12.2). session_record / arrangement_record /\noverdub take `value`; turning one on needs `length` (beats, <= 8 s; one at a time) and\nreturns an operation that restores the switches, launch point and play state. capture_midi\n(`destination` 0 auto, 1 session, 2 arrangement), capture_and_insert_scene.",
   "inputSchema": {
    "properties": {

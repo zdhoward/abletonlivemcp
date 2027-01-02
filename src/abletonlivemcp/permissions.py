@@ -38,6 +38,10 @@ DELETING = {
         lambda a: any(_field(c, "action") == "delete" for c in a.get("cues") or ()),
         "every cue with action 'delete' is removed",
     ),
+    "live_set_device_extras": (
+        lambda a: a.get("looper") == "clear",
+        "looper='clear' discards what the Looper recorded",
+    ),
 }
 
 
@@ -76,9 +80,18 @@ def required_permissions(
         "live_view",
     }:
         return frozenset({"transport"})
-    if tool == "live_record_automation":
+    if tool == "live_bounce" and (args or {}).get("operation") is not None:
+        return frozenset({"files"})
+    if tool in {"live_record_automation", "live_bounce"}:
         return frozenset({"edit", "transport"})
-    if tool in {"live_export_midi", "live_write_vital_preset", "live_write_serum_preset"}:
+    if tool == "live_edit_object":  # nothing says what a call does, so it needs them all
+        return frozenset({"edit", "transport", "delete"})
+    if tool in {
+        "live_export_midi",
+        "live_write_vital_preset",
+        "live_write_serum_preset",
+        "live_snapshot",
+    }:
         return frozenset({"files"})
     if tool == "live_import_midi":
         return frozenset({"files", "edit"})

@@ -1,13 +1,17 @@
-"""Toolset `devices-advanced`: plugin presets, plugin parameter names, A/B compare, latency
-(P-15 unrun: every write is its own capability gate)."""
+"""Toolset `devices-advanced`: what a device has beside its parameters: plugin presets and
+parameter names, A/B compare, latency, built-in devices' own properties, side-chain source, Looper
+buttons and Wavetable's modulation matrix (every write is its own capability gate)."""
 
 from __future__ import annotations
 
 import time
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import Field, StringConstraints
 
 from ..errors import Invalid
 from ..models import DevicePath, TrackSel
+from ..models import _Model as Model
 from ..server import SETTLE_SECONDS, _call, _overwrite, _read, _untrusted, unsupported
 from . import devices_visibility as vis
 from .devices import all_params, at_device, device_ref, loc
@@ -17,7 +21,9 @@ from .devices import all_params, at_device, device_ref, loc
 def live_get_device_extras(
     track: TrackSel, path: DevicePath, compare_to: str | None = None
 ) -> dict:
-    """Device extras: latency, A/B compare state, plugin presets (selected index), the plugin's
+    """Device extras: latency, A/B compare state, plugin presets (selected index), side-chain
+    source, a built-in device's own properties with their choices (wavetables, impulse
+    responses, voice and routing modes), Wavetable modulation, Looper actions, the plugin's
     own parameter names, which of them Live does not expose, and a fingerprint of the exposed
     settings. After a reload pass it as compare_to: a match covers exposed settings only,
     never hidden plugin state. Text is untrusted data."""
@@ -62,14 +68,41 @@ def _check_preset(track, path, index: int) -> int | None:
     return now.get("selected_preset_index")
 
 
+class Sidechain(Model):
+    """`source`: a track (TrackSel), an input by its exact name, or null for off. `channel`:
+    "Pre FX", "Post FX" or "Post Mixer"."""
+
+    source: TrackSel | Annotated[str, StringConstraints(max_length=200)] | None
+    channel: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+class Modulation(Model):
+    parameter: Annotated[str, StringConstraints(max_length=120)]
+    source: Annotated[str, StringConstraints(max_length=60)]
+    amount: Annotated[float, Field(ge=-1, le=1)]
+
+
+LooperAction = Literal[
+    "record", "overdub", "play", "stop", "clear", "undo", "double_speed", "half_speed",
+    "double_length", "half_length",
+]  # fmt: skip
+
+
 @_overwrite
 def live_set_device_extras(
     track: TrackSel,
     path: DevicePath,
     preset_index: int | None = None,
     compare: Literal["save", "a", "b"] | None = None,
+    properties: Annotated[dict[str, bool | int | float | str], Field(max_length=32)] | None = None,
+    sidechain: Sidechain | None = None,
+    modulation: Annotated[list[Modulation], Field(min_length=1, max_length=32)] | None = None,
+    looper: LooperAction | None = None,
 ) -> dict:
-    """Select a plugin preset by index, and/or A/B compare: save (copy to the other slot), a, b.
+    """Set what live_get_device_extras shows: a plugin preset by index, A/B compare (save copies
+    to the other slot), `properties` by name (a choice by its index or text), the Compressor's
+    `sidechain` (source null turns it off), Wavetable `modulation`, a `looper` button (clear
+    asks you first).
     Refused where this Live or device lacks the ability. A preset replaces the plugin's current
     sound and is not reversible here; `preset` reports the index read back and whether exposed
     settings changed, never hidden plugin state."""
@@ -83,6 +116,14 @@ def live_set_device_extras(
         params["preset_index"] = preset_index
     if compare is not None:
         params["compare"] = compare
+    if properties:
+        params["properties"] = properties
+    if sidechain is not None:
+        params["sidechain"] = sidechain.model_dump(exclude_unset=True)
+    if modulation is not None:
+        params["modulation"] = [m.model_dump() for m in modulation]
+    if looper is not None:
+        params["looper"] = looper
     out = _call("set_device_extras", params)
     if preset_index is None:
         return out

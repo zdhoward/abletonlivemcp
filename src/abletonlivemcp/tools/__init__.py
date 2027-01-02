@@ -28,6 +28,7 @@ from . import (  # noqa: F401 - imported for their registrations
     recording,
     scenes,
     session,
+    snapshots,
     song,
     synth,
     tracks,

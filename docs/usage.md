@@ -15,7 +15,7 @@ Set-label persistence after save/reopen remains experimental.
 
 ## Toolsets
 
-A default install enables 40 tools: `core` (32), `automation` (3) and `arrangement` (5).
+A default install enables 41 tools: `core` (32), `automation` (3) and `arrangement` (6).
 Those toolsets stay enabled. To add others, set `ABLETONLIVEMCP_TOOLSETS` in the MCP
 server's environment. Add this field alongside `command` and `args` in your client config:
 
@@ -24,8 +24,9 @@ server's environment. Add this field alongside `command` and `args` in your clie
 ```
 
 Other opt-ins are `organize`, `als`, `library`, `recording`, `editing`, `song`, `view`,
-`devices-advanced`, `monitoring`, `workflows`, `synth` and `files`.
-`all` selects every non-experimental toolset (67 tools).
+`devices-advanced`, `monitoring`, `workflows`, `synth`, `files`, `compose`, `snapshots` and
+`experimental`. `all` selects every toolset except `experimental` (80 tools). Use
+`all,experimental` for everything.
 You can instead add `"toolsets": "drums,racks"` to your existing private bridge config.
 The environment takes precedence. Both are read when the server starts; open a new
 client session so the client refreshes its tool list. Unknown toolset names stop startup.
@@ -85,7 +86,16 @@ with `sections=["env_1","filter_1"]`. Use the reported units and ranges as the e
 `live_write_vital_preset` takes the original `source`, a new absolute `file`, and `changes`
 such as `{"env_1_attack":0.01,"filter_1_cutoff":880}`. It verifies a new copy on disk.
 Load that copy in Vital to audition it. Versions before 0.9 are read-only and layouts newer
-than 1.0 are refused. Serum uses a different format.
+than 1.0 are refused.
+
+### Edit a Serum 2 sound
+
+Enable `synth` and set `ABLETONLIVEMCP_SERUM_ROOTS` to absolute preset folders. Find a preset with
+`live_find_serum_presets(query="wobble bass")`, then read it with `live_get_serum_preset`. Pass
+`compare_to` to see what differs between two presets, or `sections` for every stored value.
+`live_write_serum_preset` writes an edited copy to a new file and never overwrites one. Ranges are
+not checked, so stay near values other presets use, then load the copy in Serum and listen.
+Serum 1 `.fxp` files can be found but not read.
 
 ## Measure and compare a section
 
@@ -156,6 +166,47 @@ also move the peak. Compare `matched_envelope_mae_db` (mean absolute difference 
 50 ms levels with a -100 dB floor), matched band deltas and gain. These measure the audio
 at the tap. They cannot identify the patch or verify the MIDI input.
 
+### Compare and check audio files
+
+With `ABLETONLIVEMCP_AUDIO_ROOTS` set, `live_compare_audio` measures a file against a reference
+after matching loudness: frequency bands, stereo width, dynamics and timing offset.
+`live_check_audio` looks for clipping, silence, phase and tonal problems in one file, or for
+stems that compete for the same frequencies when given several.
+
+### Bounce to WAV
+
+Live has no export command for scripts. `live_bounce(start=32, end=64, tracks=["master", 2])`
+in `recording` plays the range once in real time into temporary tracks and removes them again.
+Poll it with `operation`. Stop playback and disarm every track first. One call covers up to 10
+minutes. For a final master, use Live's own export.
+
+### Find samples
+
+Enable `library` and set `ABLETONLIVEMCP_SAMPLE_ROOTS`. `live_find_samples` searches by words,
+kind, tempo, key and length. Tempo and key come from file names and headers, not from listening.
+
+## Write and check notes
+
+The `compose` toolset works on MIDI. `live_compose_notes` returns chords, arpeggios, basslines,
+melodies, drum patterns or Euclidean rhythms as rows for `live_create_clips` or `live_edit_notes`.
+It writes nothing, and the same `seed` gives the same result. `live_transform_notes` changes an
+existing clip. It only previews until you pass `preview=false`. `live_analyze_harmony` estimates
+the key and chords of up to 16 clips and lists notes that clash between tracks.
+
+## Keep a sound to return to
+
+`live_snapshot(action="save", name="mix 1")` in `snapshots` stores every track's mixer and device
+parameters in a file outside the Set. `compare` lists what changed since, and
+`live_recall_snapshot` writes the old values back. Clips, routing and settings a plug-in does not
+expose are not included.
+
+## Reach the rest of Live
+
+`live_get_object` and `live_edit_object` in `experimental` read and change any object Live offers
+to scripts, such as take lanes or a clip's scale. Start with `describe=true` to list an object's
+properties and functions. Nothing checks what a function does, so use a dedicated tool where
+there is one.
+
 ## Assign a clip groove
 
 Read `live_get_session(include=["groove"])` for the first 64 Groove Pool entries and
@@ -221,7 +272,9 @@ Set these in the MCP server's environment when needed:
 | `ABLETONLIVEMCP_AUDIT=1` | Log allowed writes to stderr with tool/permission names, without arguments |
 | `ABLETONLIVEMCP_FILE_ROOTS` | Absolute allowed folders for MIDI import/export |
 | `ABLETONLIVEMCP_ALS_ROOTS` | Absolute allowed folders for offline project scans |
-| `ABLETONLIVEMCP_DATA_DIR` | Directory for global label storage |
+| `ABLETONLIVEMCP_DATA_DIR` | Directory for global labels and sound snapshots |
+| `ABLETONLIVEMCP_SAMPLE_ROOTS` | Absolute folders searched by `live_find_samples` |
+| `ABLETONLIVEMCP_SERUM_ROOTS` | Absolute folders for Serum presets |
 | `ABLETONLIVEMCP_KNOWLEDGE` | Your own Markdown reference directory for the `library` toolset |
 
 Separate file and project roots with `;` on Windows or `:` on macOS/Linux. MIDI tools
@@ -255,6 +308,15 @@ the range once and records the moves as track automation. The clips stay as they
 {"start":32,"end":64,"targets":[{"track":7,"parameter":{"mixer":"volume"},"points":[{"time":32,"value":0.72}]}]}
 ```
 
+For a repeating or curved move, give a `shape` instead of points, here a one-bar wobble:
+
+```json
+{"shape":{"kind":"sine","low":0.3,"high":0.8,"cycle":4}}
+```
+
+Kinds are `ramp` (with `bend`), `sine`, `triangle`, `saw_up`, `saw_down` and `square`.
+`live_set_automation` takes the same shapes with a `start` and `end` in the clip.
+
 Each point's value holds until the next one, or glides there with `"ramp": true`. At `end` the
 parameter returns to what it was. Stop playback and disarm every track first. One call covers
 up to 30 seconds, and a step can land up to about 0.1 seconds early. Afterwards, move the
@@ -264,7 +326,9 @@ Some controllers arm the selected track by themselves, and Live would then recor
 the part. The call selects Main while it records and gives the selection back at the end. Leave
 the tracks alone until it finishes: a track that becomes armed ends the take.
 
-Arrangement clip move, split and take-lane edits are unavailable.
+`live_edit_arrangement_clips` moves (`move_to`, `to_track`), resizes (`end_at`) or splits
+(`split_at`) clips. `live_copy_arrangement` copies a range on several tracks, for example to repeat
+a chorus. The destination must be free. Track automation is not moved or copied with the clips.
 
 From a source checkout with the package installed, run the
 [filter sweep example](../examples/filter_sweep_buildup.py):

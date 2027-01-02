@@ -1,0 +1,211 @@
+[
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Go back to the sound of snapshot `name` (whole, or only `tracks`): writes the mixer and\ndevice parameters that differ, then compares again and returns what is `left`. Devices that\nmoved or are gone are in `missing`; nothing is added or deleted. Writing an automated\nparameter overrides its automation until it is re-enabled.",
+  "inputSchema": {
+   "properties": {
+    "name": {
+     "pattern": "^[\\w][\\w .\\-]{0,63}$",
+     "type": "string"
+    },
+    "tracks": {
+     "items": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
+        "type": "string"
+       }
+      ],
+      "description": "Track index, \"return:N\" or \"master\""
+     },
+     "maxItems": 64,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "name": "live_recall_snapshot",
+  "outputSchema": {
+   "$defs": {
+    "SnapshotRecall": {
+     "additionalProperties": true,
+     "properties": {
+      "left": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "missing": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "name": {
+       "type": "string"
+      },
+      "skipped": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "status": {
+       "enum": [
+        "complete",
+        "partial"
+       ],
+       "type": "string"
+      },
+      "written": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "name",
+      "status",
+      "written",
+      "skipped",
+      "missing",
+      "left"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/SnapshotRecall"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Recall snapshot"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Keep the sound of the Set outside Live, to compare or return to later: save every track's\nmixer and device parameters (or only `tracks`) under a new `name`, list the snapshots, or\ncompare one with Live now (each changed value: was, now). Clips, routing and hidden plugin\nstate are not in it. live_recall_snapshot goes back.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "enum": [
+      "save",
+      "list",
+      "compare"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "pattern": "^[\\w][\\w .\\-]{0,63}$",
+     "type": "string"
+    },
+    "tracks": {
+     "items": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "pattern": "^(return:(0|[1-9]\\d{0,2})|master)$",
+        "type": "string"
+       }
+      ],
+      "description": "Track index, \"return:N\" or \"master\""
+     },
+     "maxItems": 64,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "type": "object"
+  },
+  "name": "live_snapshot",
+  "outputSchema": {
+   "$defs": {
+    "Snapshot": {
+     "additionalProperties": true,
+     "properties": {
+      "changed": {
+       "type": "integer"
+      },
+      "changes": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "file": {
+       "type": "string"
+      },
+      "missing": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "name": {
+       "type": "string"
+      },
+      "snapshots": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/Snapshot"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Snapshot"
+ }
+]

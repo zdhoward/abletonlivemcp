@@ -8,6 +8,20 @@ minor version once the first public release is tagged.
 
 Reinstall the Remote Script and restart Live for these.
 
+- Move, resize and split Arrangement clips with `live_edit_arrangement_clips`, and copy a range
+  across tracks with `live_copy_arrangement`.
+- Draw automation as a `shape`: ramp, sine, triangle, saw or square, in Session clips and in the
+  Arrangement.
+- `live_bounce` records Main and single tracks to WAV files.
+- New toolset `compose`: write chords, basslines, melodies and drum patterns, transform the notes
+  of a clip, and analyse key, chords and clashes.
+- New toolset `snapshots`: save, compare and recall every mixer and device parameter.
+- New toolset `experimental`: read and edit any object Live offers to scripts.
+- Find, read, compare and write Serum 2 presets.
+- Compare an audio file with a reference, check files and stems for problems, and search sample
+  folders by words, tempo and key.
+- Duplicate devices, set a side-chain source, run Looper and Simpler actions, and edit Wavetable,
+  Drift and Hybrid Reverb settings and modulation.
 - Calls to Live take about 0.1 seconds instead of 2. The script now answers its socket from
   Live's own display update.
 - `live_delete` no longer asks when every target is a MIDI clip or device-free track that the

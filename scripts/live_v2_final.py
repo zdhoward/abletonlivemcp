@@ -436,8 +436,9 @@ async def _run_all(cases: list[dict], args, state: dict, vital_root: str) -> lis
     isolated = {
         "ABLETONLIVEMCP_MAX_TAP": "0", "ABLETONLIVEMCP_VITAL_ROOTS": vital_root,
         "ABLETONLIVEMCP_AUDIO_ROOTS": tempfile.gettempdir(), "ABLETONLIVEMCP_AUDIO_INPUT": "",
+        "ABLETONLIVEMCP_SERUM_ROOTS": "",
     }  # fmt: skip
-    params = server_params(toolsets="all", extra_env=isolated)
+    params = server_params(toolsets="all,experimental", extra_env=isolated)
     async with (
         stdio_client(params) as (r, w),
         ClientSession(r, w, elicitation_callback=elicit) as session,

@@ -5,13 +5,16 @@ unknown outcome gates only that action. Every refusal comes before the native ca
 """
 
 from .core import Invalid
+from .dom_clips import audio_file
 from .dom_common import (
     BATCH_LIMIT,
     READ,
+    SUPPORTED,
     UNVERIFIED,
     WRITE,
     Refused,
     _index,
+    _number,
     position_of,
     quarantine,
     require,
@@ -40,6 +43,7 @@ CAPABILITIES = {
     "simpler.device": (UNVERIFIED, "P-20 unrun: Simpler mode/voice fields"),
     "simpler.sample": (UNVERIFIED, "P-20 unrun: Sample marker/gain/warp fields"),
     "simpler.slices": (UNVERIFIED, "P-20 unrun: insert/remove/clear/reset slices"),
+    "simpler.actions": (SUPPORTED, "crop, reverse, warp_* and replace_sample seen on 12.4.17"),
 }
 
 
@@ -308,9 +312,32 @@ def _scalar(value, name):
     return value
 
 
+SAMPLE_ACTIONS = ("crop", "reverse", "warp_as", "warp_double", "warp_half", "replace_sample")
+
+
+def _sample_action(ctx, dev, action, value):
+    """One of the buttons of Simpler's sample view, or another file in place of its sample."""
+    if action not in SAMPLE_ACTIONS:
+        raise Invalid(f"action must be one of {list(SAMPLE_ACTIONS)}")
+    require(ctx, "simpler.actions", ((dev, action),))
+    args = ()
+    if action == "replace_sample":
+        args = (audio_file(value, "value"),)
+    elif _get(dev, "sample") is None:
+        raise Invalid("this Simpler has no sample")
+    elif action == "warp_as":
+        args = (float(_number(value, "value", 0.0, 1024.0, exclusive=True)),)
+    elif value is not None:
+        raise Invalid(f"{action} takes no value")
+    if action in ("warp_double", "warp_half") and not _get(dev, f"can_{action}", True):
+        raise Invalid(f"Live cannot do {action} on this sample now")
+    return "actions", action, args
+
+
 def set_simpler(ctx, p, t):
     """``device`` (Simpler) + ``device_fields``, ``sample_fields`` (objects) and ``slices``
-    (``{insert: [t], remove: [t], clear: bool, reset: bool}``). Validated, then written in order;
+    (``{insert: [t], remove: [t], clear: bool, reset: bool}``), then ``action`` with its
+    ``value``. Validated, then written in order;
     the receipt says how far it got."""
     dev = t["device"].obj
     if dev.class_name != "OriginalSimpler":
@@ -345,11 +372,17 @@ def set_simpler(ctx, p, t):
                 raise Invalid(f"slices.{op} times are sample positions (integers >= 0)")
             require(ctx, "simpler.slices", ((sample, member),))
             steps.append(("slices", member, x))
+    action = p.get("action")
+    if action is not None:
+        steps.append(_sample_action(ctx, dev, action, p.get("value")))
     if not steps:
         raise Invalid("set_simpler sets nothing")
 
     def write(step):
         where, key, value = step
+        if where == "actions":
+            getattr(dev, key)(*value)
+            return {"action": key, "sample": _get(_get(dev, "sample"), "file_path")}
         if where == "device":
             setattr(dev, key, value)
             return {key: _plain(_get(dev, key))}
@@ -360,7 +393,7 @@ def set_simpler(ctx, p, t):
         return {key: value, "slices": len(list(_get(sample, "slices") or ()))}
 
     receipt = run_writes(steps, write)
-    receipt["unverified"] = sorted({"simpler." + s[0] for s in steps})
+    receipt["unverified"] = sorted({"simpler." + s[0] for s in steps} - {"simpler.actions"})
     return receipt
 
 

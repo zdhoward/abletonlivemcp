@@ -8,7 +8,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from .. import chain
+from .. import automation_shapes, chain
 from ..errors import Invalid
 from ..models import ClipRef, ResponseFormat
 from ..models_clips import AutomationEdit, AutomationTake, AutoParam, Span
@@ -17,8 +17,7 @@ from ..server import _call, _overwrite, _read, clip_selector, issue_refs, unsupp
 ARRANGEMENT = (
     "Live gives scripts no envelope on Arrangement clips (checked on 12.2 and 12.4.17). For parts "
     "already on the timeline use live_record_automation: it plays the range once and records the "
-    "moves as track automation, leaving the clips alone. For a new part, write the automation on "
-    "a Session clip and copy it with live_create_arrangement_clips(from_session=<scene>)"
+    "moves as track automation, leaving the clips alone"
 )
 
 
@@ -67,9 +66,9 @@ def live_get_automation(
 
 @_overwrite
 def live_set_automation(targets: list[AutomationEdit]) -> dict:
-    """Write Session-clip automation (Arrangement: then live_create_arrangement_clips
-    from_session): optional clear, delete_range [start,end], then steps [{time,length,value}]
-    and ramps [{start,end,from,to,steps}] (value in the parameter's raw min..max).
+    """Write Session-clip automation (Arrangement: live_record_automation): optional clear,
+    delete_range [start,end], then steps [{time,length,value}], ramps [{start,end,from,to,steps}]
+    or a shape {kind,low,high,cycle,start,end} (values in the parameter's raw min..max).
     Alternatively points [{time,value}] (2-3, increasing) creates linear segments over the full
     clip (requires clear=true); a middle point tunes the shape.
     Live retains coincident boundary guard events. No native Bezier curvature setter exists.
@@ -83,7 +82,12 @@ def live_set_automation(targets: list[AutomationEdit]) -> dict:
     n = len(targets)
     items = []
     for t, clip_ref, param_ref in zip(targets, refs[:n], refs[n:], strict=True):
-        body = t.model_dump(exclude_none=True, by_alias=True, exclude={"clip", "parameter"})
+        skip = {"clip", "parameter", "shape"}
+        body = t.model_dump(exclude_none=True, by_alias=True, exclude=skip)
+        if t.shape is not None:
+            if t.steps or t.ramps or t.points:
+                raise Invalid("a shape cannot mix with steps, ramps or points")
+            body["steps"] = automation_shapes.steps(t.shape, t.shape.start, t.shape.end)
         items.append(
             {
                 "kind": clip_ref["kind"],
@@ -104,19 +108,23 @@ def live_record_automation(
 ) -> dict:
     """Write Arrangement track automation (volume, pan, sends, device parameters) over existing
     clips by playing beats start..end once (<= 30 s, audible) and recording the moves. Each
-    target holds its points' values [{time,value}] (song beats, raw min..max), or glides between
-    them with ramp=true; at `end` the parameter goes back to what it was. Needs a stopped
+    target holds its points' values [{time,value}] (song beats, raw min..max), glides between
+    them with ramp=true, or follows a shape {kind,low,high,cycle} (ramp, sine, triangle, saw,
+    square) over the range; at `end` the parameter goes back to what it was. Needs a stopped
     transport and no armed track. Steps land up to ~0.1 s early. Returns an operation: poll
     live_get_operation. Restores playhead, loop and record switches."""
+    moves = []
+    for i, t in enumerate(targets):
+        if (t.points is None) == (t.shape is None):
+            raise Invalid(f"targets[{i}]: give either 'points' or 'shape'")
+        if t.shape is not None:
+            moves.append(automation_shapes.points(t.shape, start, end))
+        else:
+            moves.append(([p.model_dump() for p in t.points], t.ramp))
     refs = issue_refs([param_selector(t.track, t.parameter) for t in targets])
     items = [
-        {
-            "ref": ref["ref"],
-            "kind": ref["kind"],
-            "points": [p.model_dump() for p in t.points],
-            "ramp": t.ramp,
-        }
-        for t, ref in zip(targets, refs, strict=True)
+        {"ref": ref["ref"], "kind": ref["kind"], "points": points, "ramp": ramp}
+        for (points, ramp), ref in zip(moves, refs, strict=True)
     ]
     return _call("record_automation", {"start": start, "end": end, "targets": items})
 

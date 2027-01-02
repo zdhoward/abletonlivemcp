@@ -907,7 +907,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Set Simpler fields (playback_mode, voices, retrigger, ...), sample fields (start_marker,\nend_marker, gain, warping, warp_mode, slicing_*) and slices (insert/remove sample times,\nclear, reset). Validated first; the receipt says how far it got.",
+  "description": "Set Simpler fields (playback_mode, voices, retrigger, ...), sample fields (start_marker,\nend_marker, gain, warping, warp_mode, slicing_*) and slices (insert/remove sample times,\nclear, reset). `action`, run last: crop, reverse, warp_as (value = beats), warp_double,\nwarp_half, or replace_sample (value = an absolute audio file). Validated first; the receipt\nsays how far it got.",
   "inputSchema": {
    "$defs": {
     "SliceEdit": {
@@ -942,6 +942,17 @@
     }
    },
    "properties": {
+    "action": {
+     "enum": [
+      "crop",
+      "reverse",
+      "warp_as",
+      "warp_double",
+      "warp_half",
+      "replace_sample"
+     ],
+     "type": "string"
+    },
     "device_fields": {
      "additionalProperties": true,
      "type": "object"
@@ -982,6 +993,16 @@
       }
      ],
      "description": "Track index, \"return:N\" or \"master\""
+    },
+    "value": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "string"
+      }
+     ]
     }
    },
    "required": [

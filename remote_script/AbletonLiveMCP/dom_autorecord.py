@@ -39,7 +39,7 @@ CAPABILITIES = {
 }
 
 MAX_TARGETS = 16
-MAX_POINTS = 64
+MAX_POINTS = 513
 LEAD_SECONDS = 1.0  # of playback before ``start``, for the record switch to read back
 TAIL_SECONDS = 0.4  # after ``end`` at most; the run ends a tick after the last move
 ARM_SECONDS = 0.7  # of the lead-in, for a controller's implicit arm to follow the selection
@@ -299,6 +299,27 @@ def _armed(song):
     return [t for t in _armable(song) if t.arm or getattr(t, "implicit_arm", False)]
 
 
+def check_recordable(ctx):
+    """Refuse a run with Arrangement Record when it would record or play anything else."""
+    song = ctx.song
+    ctx.operations.check_transport()
+    if getattr(song, "back_to_arranger", False):
+        raise Refused("arrangement_overridden", "Session overrides Arrangement")
+    if any(getattr(track, "playing_slot_index", -1) >= 0 for track in song.tracks):
+        raise Refused("session_playing", "a playing Session clip would be recorded; stop it first")
+    if _recording(song):
+        raise Refused("recording_active", f"{_recording(song)[0]} is on")
+    if song.is_playing:
+        raise Refused("transport_playing", "Live is playing; stop the transport first")
+    if getattr(song, "punch_in", False) or getattr(song, "punch_out", False):
+        raise Refused("punch_on", "punch in or out would cut the recording; turn it off first")
+    armed = sum(1 for track in _armable(song) if track.arm)
+    if armed:
+        raise Refused("track_armed", f"{armed} armed track(s) would record clips; disarm them")
+    if launch_position(song) is None:
+        raise Refused("unsupported", "this Live cannot start playback at a chosen beat")
+
+
 def record_automation(ctx, p, t):
     song = ctx.song
     members = ((song, "record_mode"), (song, "session_automation_record"), (song, "start_playing"))
@@ -331,22 +352,7 @@ def record_automation(ctx, p, t):
         if not getattr(param, "is_enabled", True):
             raise Refused("parameter_disabled", f"{param.name!r} is controlled by something else")
         moves.append(_Move(param, _points(item, param, start, end, where), ramp))
-    ctx.operations.check_transport()
-    if getattr(song, "back_to_arranger", False):
-        raise Refused("arrangement_overridden", "Session overrides Arrangement")
-    if any(getattr(track, "playing_slot_index", -1) >= 0 for track in song.tracks):
-        raise Refused("session_playing", "a playing Session clip would be recorded; stop it first")
-    if _recording(song):
-        raise Refused("recording_active", f"{_recording(song)[0]} is on")
-    if song.is_playing:
-        raise Refused("transport_playing", "Live is playing; stop the transport first")
-    if getattr(song, "punch_in", False) or getattr(song, "punch_out", False):
-        raise Refused("punch_on", "punch in or out would cut the recording; turn it off first")
-    armed = sum(1 for track in _armable(song) if track.arm)
-    if armed:
-        raise Refused("track_armed", f"{armed} armed track(s) would record clips; disarm them")
-    if launch_position(song) is None:
-        raise Refused("unsupported", "this Live cannot start playback at a chosen beat")
+    check_recordable(ctx)
     run = _Take(ctx, dict(p), moves, start, end)
     task = ctx.operations.start_task(
         "record_automation",

@@ -122,6 +122,11 @@ def live_get_simpler(track: TrackSel, path: DevicePath) -> dict:
     return _untrusted(_call("simpler", loc(track, _rack_path(path))))
 
 
+SampleAction = Literal[
+    "crop", "reverse", "warp_as", "warp_double", "warp_half", "replace_sample"
+]
+
+
 @_overwrite
 def live_set_simpler(
     track: TrackSel,
@@ -129,10 +134,14 @@ def live_set_simpler(
     device_fields: dict | None = None,
     sample_fields: dict | None = None,
     slices: SliceEdit | None = None,
+    action: SampleAction | None = None,
+    value: float | str | None = None,
 ) -> dict:
     """Set Simpler fields (playback_mode, voices, retrigger, ...), sample fields (start_marker,
     end_marker, gain, warping, warp_mode, slicing_*) and slices (insert/remove sample times,
-    clear, reset). Validated first; the receipt says how far it got."""
+    clear, reset). `action`, run last: crop, reverse, warp_as (value = beats), warp_double,
+    warp_half, or replace_sample (value = an absolute audio file). Validated first; the receipt
+    says how far it got."""
     params = {"device": device_ref(track, _rack_path(path))}
     if device_fields:
         params["device_fields"] = device_fields
@@ -140,6 +149,10 @@ def live_set_simpler(
         params["sample_fields"] = sample_fields
     if slices is not None:
         params["slices"] = slices.model_dump()
+    if action is not None:
+        params["action"] = action
+    if value is not None:
+        params["value"] = value
     return _call("set_simpler", params)
 
 

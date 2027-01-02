@@ -101,7 +101,7 @@ def check_expect_name(target: BatchTarget, actual: str) -> None:
 # exactly these bridge methods, children before parents. Each method is a WRITE with the list spec
 # ("targets", "ref", ANY_KIND) or a single kind, takes ``targets: [{kind, ref, expect_name}]`` and
 # returns the dom_common.run_writes receipt. A kind missing from a table is refused:unsupported
-# before any write (device duplication is absent on Live 12.2, P-01).
+# before any write.
 
 StructKind = Literal["track", "return", "scene", "clip", "device"]
 DELETE_ROUTES: dict[str, str] = {
@@ -113,6 +113,7 @@ DELETE_ROUTES: dict[str, str] = {
 }
 DUPLICATE_ROUTES: dict[str, str] = {
     "clip": "duplicate_clips",  # batch 3, dom_clips
+    "device": "duplicate_devices",  # dom_devices (Live 12.4)
     "scene": "duplicate_scenes",  # batch 2, dom_scenes
     "track": "duplicate_tracks",  # batch 2, dom_tracks
 }

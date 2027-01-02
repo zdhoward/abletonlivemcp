@@ -742,8 +742,6 @@ def test_disabled_arrangement_branches_refuse_unsupported(env):
             "create_arrangement_clips",
             {"targets": [{"ref": t["ref"], "start": 8, "kind": "from_session"}]},
         ),  # noqa: E501
-        ("edit_arrangement_clips", {"targets": [{"ref": c["ref"], "split_at": 2.0}]}),
-        ("edit_arrangement_clips", {"targets": [{"ref": c["ref"], "move_to": 16.0}]}),
         ("duplicate_clips", {"targets": [item(c)]}),
     ]:
         out = dispatch(method, params)

@@ -1051,5 +1051,5 @@ def test_live_delete_routes_children_first_and_needs_expect_name(monkeypatch):
         tools.live_delete.__wrapped__([StructTarget(kind="scene", scene=0)])
     tools.live_delete.__wrapped__(targets)
     assert [m for m, _ in calls if m != "ref_issue"] == ["delete_scenes", "delete_tracks"]
-    with pytest.raises(ValueError, match="device"):  # server.Refusal("unsupported", ...)
-        tools.live_duplicate.__wrapped__([StructTarget(kind="device", track=0, path=[0])])
+    tools.live_duplicate.__wrapped__([StructTarget(kind="device", track=0, path=[0])])
+    assert calls[-1][0] == "duplicate_devices"

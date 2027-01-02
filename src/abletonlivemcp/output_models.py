@@ -389,6 +389,9 @@ class DeviceExtrasWrite(TypedDict):
     selected_preset_index: NotRequired[int]
     saved: NotRequired[bool]
     using_preset_b: NotRequired[bool]
+    sidechain: NotRequired[Row]
+    looper: NotRequired[str]
+    results: NotRequired[list[Row]]
 
 
 @open_output
@@ -487,6 +490,51 @@ class AutomationRecording(TypedDict):
     parameters: list[str]
     seconds: float
     unverified: list[str]
+
+
+@open_output
+class Bounce(TypedDict):
+    operation: NotRequired[Row]
+    tracks: NotRequired[list[int | str]]
+    seconds: NotRequired[float]
+    files: NotRequired[list[Row]]
+
+
+@open_output
+class Snapshot(TypedDict):
+    name: NotRequired[str]
+    file: NotRequired[str]
+    snapshots: NotRequired[list[Row]]
+    changed: NotRequired[int]
+    changes: NotRequired[list[Row]]
+    missing: NotRequired[list[str]]
+
+
+@open_output
+class SnapshotRecall(TypedDict):
+    name: str
+    status: Literal["complete", "partial"]
+    written: int
+    skipped: list[str]
+    missing: list[str]
+    left: list[Row]
+
+
+@open_output
+class LiveObject(TypedDict):
+    type: str
+    value: Any
+    properties: NotRequired[Row]
+    members: NotRequired[Row]
+    functions: NotRequired[Row]
+
+
+@open_output
+class ObjectEdit(TypedDict):
+    status: NotRequired[str]
+    results: NotRequired[list[Row]]
+    function: NotRequired[str]
+    returned: NotRequired[Any]
 
 
 @open_output
@@ -661,6 +709,12 @@ TOOL_OUTPUTS: dict[str, type] = {
     "live_set_automation": WriteReceipt,
     "live_record_automation": AutomationRecording,
     "live_record": Recording,
+    "live_bounce": _untrusted("BounceReply", Bounce),
+    "live_copy_arrangement": WriteReceipt,
+    "live_snapshot": _untrusted("SnapshotReply", Snapshot),
+    "live_recall_snapshot": _untrusted("SnapshotRecallReply", SnapshotRecall),
+    "live_get_object": _untrusted("ObjectReply", LiveObject),
+    "live_edit_object": _untrusted("ObjectEditReply", ObjectEdit),
     "live_edit_audio_clip": WriteReceipt,
     "live_view": View,
     "live_get_device_extras": _untrusted("DeviceExtrasReply", DeviceExtras),

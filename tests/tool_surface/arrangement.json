@@ -6,7 +6,147 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;\nplaced after the track's last clip), or from_session (scene index on the same track;\ncopies notes and Session automation to the timeline: the way to write Arrangement\nautomation). Overlaps refuse. replace=True deletes only clips wholly\ninside the destination span (needs the local delete permission and your confirmation).\nTake lanes refuse. reversible=True (MIDI only) returns rollback.receipt for\nlive_revert_arrangement_clips.",
+  "description": "Copy what the `tracks` hold between beats start..end to beat `to`, `times` in a row\n(repeat a bar, double a chorus), or one track's part onto `to_track`. Clips over an edge are\ncut there. The destination must be free; track automation is not copied. At most 128 new\nclips; clip_envelopes_lost marks copies Live made without their clip envelopes.",
+  "inputSchema": {
+   "properties": {
+    "end": {
+     "exclusiveMinimum": 0,
+     "type": "number"
+    },
+    "start": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "times": {
+     "default": 1,
+     "maximum": 64,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "to": {
+     "minimum": 0,
+     "type": "number"
+    },
+    "to_track": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "tracks": {
+     "items": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "maxItems": 64,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "start",
+    "end",
+    "to",
+    "tracks"
+   ],
+   "type": "object"
+  },
+  "name": "live_copy_arrangement",
+  "outputSchema": {
+   "$defs": {
+    "ReceiptItem": {
+     "additionalProperties": true,
+     "properties": {
+      "error": {
+       "type": "string"
+      },
+      "index": {
+       "type": "integer"
+      },
+      "outcome": {
+       "enum": [
+        "applied",
+        "not_applied",
+        "unknown",
+        "not_attempted"
+       ],
+       "type": "string"
+      },
+      "result": {}
+     },
+     "required": [
+      "index",
+      "outcome"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "applied": {
+     "items": {},
+     "type": "array"
+    },
+    "error": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "items": {
+     "items": {
+      "$ref": "#/$defs/ReceiptItem"
+     },
+     "type": "array"
+    },
+    "status": {
+     "enum": [
+      "complete",
+      "partial"
+     ],
+     "type": "string"
+    },
+    "stopped_at": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "undo_steps": {
+     "type": "integer"
+    },
+    "unverified": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "status",
+    "items",
+    "stopped_at",
+    "error",
+    "applied"
+   ],
+   "type": "object"
+  },
+  "title": "Copy arrangement"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "New arrangement clips at `start` beats: MIDI (length, notes) or audio (absolute file;\nplaced after the track's last clip), or from_session (scene index on the same track).\nOverlaps refuse. replace=True deletes only clips wholly\ninside the destination span (needs the local delete permission and your confirmation).\nTake lanes refuse. reversible=True (MIDI only) returns rollback.receipt for\nlive_revert_arrangement_clips.",
   "inputSchema": {
    "$defs": {
     "NewArrangementClip": {
@@ -239,7 +379,7 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Set arrangement clip fields (as live_set_clips). move_to, split_at and take-lane clips\nrefuse. Assign groove={index, expect_name} from the Groove Pool.\nreversible=True (MIDI clips without looping, loop, markers or groove edits) returns\nrollback.receipt for live_revert_arrangement_clips.",
+  "description": "Set arrangement clip fields (as live_set_clips), or move (move_to beat and/or to_track),\nresize (end_at) or split (split_at) clips, one of those per clip and in a call without\nfields. Where a clip lands must be free; track automation stays where it is. Take-lane clips\nrefuse. Assign groove={index, expect_name} from the Groove Pool.\nreversible=True (MIDI clips without looping, loop, markers, groove or layout edits) returns\nrollback.receipt for live_revert_arrangement_clips.",
   "inputSchema": {
    "$defs": {
     "ArrangementClipAddr": {
@@ -282,6 +422,11 @@
        "maximum": 69,
        "minimum": 0,
        "type": "integer"
+      },
+      "end_at": {
+       "maximum": 16384,
+       "minimum": 0,
+       "type": "number"
       },
       "expect_name": {
        "maxLength": 256,
@@ -380,6 +525,10 @@
        "maximum": 16384,
        "minimum": 0,
        "type": "number"
+      },
+      "to_track": {
+       "minimum": 0,
+       "type": "integer"
       },
       "velocity_amount": {
        "maximum": 1,

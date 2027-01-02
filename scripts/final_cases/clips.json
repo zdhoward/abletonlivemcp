@@ -113,8 +113,8 @@
       {"tool": "live_edit_arrangement_clips",
        "args": {"targets": [{"clip": {"track": "${fx.applied.0.track}", "arrangement": 0}, "markers": [1, 7]}]},
        "assert": [{"path": "applied.0.markers.0", "approx": 1.0}]},
-      {"tool": "live_edit_arrangement_clips", "expect": "refused:unsupported",
-       "args": {"targets": [{"clip": {"track": "${fx.applied.0.track}", "arrangement": 0}, "split_at": 4}]}},
+      {"tool": "live_edit_arrangement_clips", "expect": "refused",
+       "args": {"targets": [{"clip": {"track": "${fx.applied.0.track}", "arrangement": 0}, "split_at": 40}]}},
       {"tool": "live_create_arrangement_clips", "expect": "refused",
        "args": {"clips": [{"track": "${fx.applied.0.track}", "start": 4, "length": 4}]}}
     ]

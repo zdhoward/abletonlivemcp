@@ -111,6 +111,7 @@ TOOLSETS = (
     "monitoring",
     "synth",
     "compose",
+    "snapshots",
     "workflows",
     "experimental",
 )

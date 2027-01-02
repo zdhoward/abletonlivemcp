@@ -386,8 +386,8 @@ def live_delete(targets: StructTargets) -> dict:
 
 @_create
 def live_duplicate(targets: StructTargets) -> dict:
-    """Duplicate tracks, scenes or Session clips. Tracks and scenes land next to the source;
+    """Duplicate tracks, scenes, devices or Session clips. A copy lands next to its source;
     a clip goes to `to` (an empty slot on a regular track of its kind; refused, never
-    overwritten, when taken) or else to the next empty slot below it. Devices and returns
-    cannot be duplicated on Live 12.2."""
+    overwritten, when taken) or else to the next empty slot below it. Not for returns;
+    Arrangement clips: live_copy_arrangement."""
     return _structural(targets, DUPLICATE_ROUTES, "duplicate")
