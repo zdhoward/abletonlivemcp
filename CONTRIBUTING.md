@@ -17,6 +17,7 @@ python -m venv .venv
 ```
 
 `check_all.py` runs Ruff, the documentation check and the tests in parallel; run it before pushing.
+It remembers a pass until a file changes. How much to test is in [AGENTS.md](AGENTS.md#testing-budget).
 
 Python 3.10+. CI runs tests and Ruff on Python 3.10 through 3.14 on Linux and Windows.
 These offline checks do not qualify a Live installation on either OS. macOS is untested.
