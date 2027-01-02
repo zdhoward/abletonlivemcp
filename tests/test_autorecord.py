@@ -123,6 +123,15 @@ def test_a_ramp_glides_and_existing_automation_takes_over_again_at_the_end(rig):
     assert values == sorted(values) and len(values) > 10 and 0.7 < values[-1] <= 0.8
 
 
+def test_a_first_point_equal_to_the_current_value_still_sends_a_change(rig):
+    """Live records nothing for a write that changes nothing (LAPS, 2027-01-01)."""
+    rig.volume.automation_state = 1
+    rig.begin(points=((100, 0.5),))
+    assert rig.run()["state"] == "ready"
+    values = [w[1] for w in rig.volume.log[1:-1]]
+    assert values == [pytest.approx(0.499), 0.5]
+
+
 def test_a_wrong_start_records_nothing(rig):
     rig.song.resume_at = 417.0
     rig.begin()

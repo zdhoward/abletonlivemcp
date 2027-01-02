@@ -15,6 +15,9 @@ Session clip would be recorded too, armed or not, so it refuses the take.
 
 Changes land on Live's display tick, about ten a second: a step is sent on the last tick before
 its beat, so it comes up to a tick early, never on top of the first note.
+
+Live records no change for a write that equals the value the parameter already has, and what was
+there takes over again. A first point like that is sent a touch off, then exactly a tick later.
 """
 
 from .core import Invalid
@@ -42,6 +45,7 @@ TAIL_SECONDS = 0.4  # after ``end`` at most; the run ends a tick after the last 
 ARM_SECONDS = 0.7  # of the lead-in, for a controller's implicit arm to follow the selection
 CLEAR_TICKS = 2
 LATE_SECONDS = 0.5
+NUDGE = 0.001  # of the parameter's range: 0.04 dB on a fader
 PARAM_KINDS = ("param", "mixer_param")
 
 
@@ -64,6 +68,14 @@ class _Move:
         t1, v1 = self.points[len(before)]
         return v0 + (v1 - v0) * (beat - t0) / (t1 - t0)
 
+    def nudged(self, value):
+        """``value``, or one just beside it when the parameter is there already."""
+        low, high = self.param.min, self.param.max
+        off = (high - low) * NUDGE
+        if self.param.is_quantized or abs(value - self.base) >= off / 2:
+            return value
+        return value - off if value - off >= low else value + off
+
     def write(self, at, value):
         if value != self.last:
             self.param.value = self.last = value
@@ -73,13 +85,15 @@ class _Move:
         """One tick at beat ``at``; the next one comes at about ``reach``."""
         if self.done or reach < start:
             return
-        if not self.touched:
+        first = not self.touched
+        if first:
             self.base, self.touched = self.param.value, True
             self.param.begin_gesture()
         if reach >= end:
             self.let_go(at)
         else:
-            self.write(at, self.value(max(at, start) if self.ramp else reach))
+            value = self.value(max(at, start) if self.ramp else reach)
+            self.write(at, self.nudged(value) if first else value)
 
     def let_go(self, at):
         """The value before the take, then the end of the gesture; once."""
