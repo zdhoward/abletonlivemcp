@@ -74,7 +74,10 @@ FINAL_SURFACE: dict[str, tuple[str, ...]] = {
     "devices_advanced": ("live_get_device_extras", "live_set_device_extras"),
     "files": ("live_import_midi", "live_export_midi"),
     "monitoring": ("live_check_confirmation", "live_analyze_audio", "live_analyze_section"),
-    "synth": ("live_get_vital_preset", "live_write_vital_preset"),
+    "synth": (
+        "live_get_vital_preset", "live_write_vital_preset", "live_find_serum_presets",
+        "live_get_serum_preset", "live_write_serum_preset",
+    ),
     "compose": ("live_compose_notes", "live_transform_notes", "live_analyze_harmony"),
     "workflows": ("live_plan_mix",),
     # compatibility toolsets with no standalone tools (song extras live in session get/set)

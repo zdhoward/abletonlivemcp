@@ -6,6 +6,159 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
+  "description": "Find Serum preset files in SERUM_ROOTS. Every word of `query` must occur in the file name,\nfolder, author, tags or description; name matches come first. Serum 1 .fxp files are found by\nname and folder only, and the other Serum tools cannot read them.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 20,
+     "maximum": 100,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "offset": {
+     "default": 0,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "query": {
+     "default": "",
+     "maxLength": 200,
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "live_find_serum_presets",
+  "outputSchema": {
+   "$defs": {
+    "SerumPresets": {
+     "additionalProperties": true,
+     "properties": {
+      "next_offset": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "presets": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "total": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "presets",
+      "total",
+      "next_offset"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/SerumPresets"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Find serum presets"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read a Serum 2 .SerumPreset file in SERUM_ROOTS. By default: a summary of oscillators,\nfilters, envelopes, LFOs, effects, macros and modulation, with only the values that differ\nfrom Serum's defaults. `sections` (such as Env0 or FXRack0/FX/1) returns every stored value\nand the parameter names left at default. `compare_to` returns the differences from another\npreset. Numbers are as Serum stores them, not its knob readings.",
+  "inputSchema": {
+   "properties": {
+    "compare_to": {
+     "type": "string"
+    },
+    "file": {
+     "type": "string"
+    },
+    "sections": {
+     "items": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxItems": 40,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "file"
+   ],
+   "type": "object"
+  },
+  "name": "live_get_serum_preset",
+  "outputSchema": {
+   "$defs": {
+    "SerumPreset": {
+     "additionalProperties": true,
+     "properties": {
+      "file": {
+       "type": "string"
+      },
+      "preset": {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     },
+     "required": [
+      "file",
+      "preset"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/SerumPreset"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Get serum preset"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
   "description": "Read a Vital synth .vital preset in VITAL_ROOTS. By default: values in human units for the\nsections in use, and what modulates them. Name `sections` (from `sections_available`) to also\nget each range or choice list. Reads the file, not a Vital loaded in Live. Vital only.",
   "inputSchema": {
    "properties": {
@@ -109,6 +262,113 @@
    "type": "object"
   },
   "title": "Get vital preset"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Write an edited copy of a .SerumPreset to a NEW file in SERUM_ROOTS (an existing file\nrefuses). `changes` maps paths from live_get_serum_preset to values of the stored type: most\nare numbers, switches are 1 or 0. Ranges are not checked, so stay near values other presets\nuse. It cannot add effects, modulation or wavetables. Everything else is preserved and the\ncopy is verified. It is not loaded: the person opens it in Serum.",
+  "inputSchema": {
+   "properties": {
+    "author": {
+     "maxLength": 200,
+     "type": "string"
+    },
+    "changes": {
+     "additionalProperties": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ]
+     },
+     "maxProperties": 128,
+     "type": "object"
+    },
+    "description": {
+     "maxLength": 2000,
+     "type": "string"
+    },
+    "file": {
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 200,
+     "minLength": 1,
+     "type": "string"
+    },
+    "source": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "source",
+    "file"
+   ],
+   "type": "object"
+  },
+  "name": "live_write_serum_preset",
+  "outputSchema": {
+   "$defs": {
+    "VitalWrite": {
+     "additionalProperties": true,
+     "properties": {
+      "changes": {
+       "items": {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       "type": "array"
+      },
+      "file": {
+       "type": "string"
+      },
+      "loaded_in_live": {
+       "type": "boolean"
+      },
+      "source": {
+       "type": "string"
+      },
+      "verified": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "file",
+      "source",
+      "changes",
+      "verified",
+      "loaded_in_live"
+     ],
+     "type": "object"
+    }
+   },
+   "additionalProperties": true,
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/VitalWrite"
+    },
+    "provenance": {
+     "const": "live_object_text_untrusted",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provenance",
+    "data"
+   ],
+   "type": "object"
+  },
+  "title": "Write serum preset"
  },
  {
   "annotations": {

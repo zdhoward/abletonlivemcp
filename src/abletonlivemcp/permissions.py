@@ -78,7 +78,7 @@ def required_permissions(
         return frozenset({"transport"})
     if tool == "live_record_automation":
         return frozenset({"edit", "transport"})
-    if tool in {"live_export_midi", "live_write_vital_preset"}:
+    if tool in {"live_export_midi", "live_write_vital_preset", "live_write_serum_preset"}:
         return frozenset({"files"})
     if tool == "live_import_midi":
         return frozenset({"files", "edit"})

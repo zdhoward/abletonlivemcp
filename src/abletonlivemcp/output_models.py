@@ -506,6 +506,19 @@ class VitalWrite(TypedDict):
 
 
 @open_output
+class SerumPresets(TypedDict):
+    presets: list[Row]
+    total: int
+    next_offset: int | None
+
+
+@open_output
+class SerumPreset(TypedDict):
+    file: str
+    preset: Row
+
+
+@open_output
 class MixWorkflow(TypedDict):
     task: str
     generation: int
@@ -553,6 +566,9 @@ TOOL_OUTPUTS: dict[str, type] = {
     "live_create_group": _untrusted("GroupCreateReply", WriteReceipt),
     "live_get_vital_preset": _untrusted("VitalReply", VitalPreset),
     "live_write_vital_preset": VitalWrite,
+    "live_find_serum_presets": _untrusted("SerumFindReply", SerumPresets),
+    "live_get_serum_preset": _untrusted("SerumReply", SerumPreset),
+    "live_write_serum_preset": _untrusted("SerumWriteReply", VitalWrite),
     "live_plan_mix": _untrusted("WorkflowReply", MixWorkflow),
     "live_analyze_section": _untrusted("SectionReply", SectionAnalysis),
     "live_check_confirmation": ConfirmationTest,
