@@ -47,10 +47,11 @@ def fingerprint() -> str | None:
     names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
     if names is None:
         return None
-    digest = hashlib.sha256(f"{sys.executable} {sys.version}".encode())
+    digest = hashlib.sha256(f"{Path(sys.prefix).resolve()} {sys.version}".lower().encode())
     for name in sorted(set(names.split(b"\0")) - {b""}):
         path = ROOT / os.fsdecode(name)
         content = path.read_bytes() if path.is_file() else b"missing"
+        content = content.replace(b"\r\n", b"\n")  # git rewrites line endings on checkout
         digest.update(name + b"\0" + hashlib.sha256(content).digest())
     return digest.hexdigest()
 
